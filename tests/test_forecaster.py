@@ -1,0 +1,140 @@
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import forecaster as f
+
+DAYS = pd.bdate_range("1998-01-01", "2024-12-31")
+
+
+def make_prices(start, growth=1.0004, seed=0):
+    idx = DAYS[DAYS >= pd.Timestamp(start)]
+    noise = np.random.default_rng(seed).normal(0, 0.008, len(idx))
+    return pd.Series(100 * np.cumprod(growth + noise), index=idx)
+
+
+@pytest.fixture
+def fake_data(monkeypatch):
+    data = {
+        "AAA": make_prices("1998-01-01", seed=1),
+        "BBB": make_prices("1998-01-01", 1.0002, seed=2),
+        "NEW": make_prices("2010-01-04", seed=3),
+        "^IDX": make_prices("1998-01-01", seed=4),
+    }
+    monkeypatch.setattr(f, "fetch_prices", lambda s: data[s] if s in data else (_ for _ in ()).throw(f.DataError("none")))
+    monkeypatch.setitem(f.PROXIES, "NEW", ["^IDX"])
+    monkeypatch.setitem(f.PROXIES, "NEW2", [])
+    monkeypatch.setattr(f, "currency_of", lambda s: "USD")
+    return data
+
+
+def test_parse_duration():
+    assert f.parse_duration("10y") == 120
+    assert f.parse_duration("10 years") == 120
+    assert f.parse_duration("18 months") == 18
+    assert f.parse_duration("5 years 6 months") == 66
+    assert f.parse_duration("2y6m") == 30
+    assert f.parse_duration("1.5 years") == 18
+    for bad in ["", "10", "abc", "0 months"]:
+        with pytest.raises(f.DataError):
+            f.parse_duration(bad)
+
+
+def test_weights_must_total_100(fake_data):
+    with pytest.raises(f.DataError, match="100"):
+        f.run({"AAA": 60, "BBB": 30}, 12, start=(2000, 1))
+    with pytest.raises(f.DataError):
+        f.run({}, 12, start=(2000, 1))
+
+
+def test_backtest_single_asset_matches_prices(fake_data):
+    res = f.run({"AAA": 100}, 24, start=(2000, 3))
+    p = fake_data["AAA"]
+    expected = 10000 * p[:"2002-02-28"].iloc[-1] / p[:"2000-02-29"].iloc[-1]
+    assert res.mode == "backtest"
+    assert res.summary["median"] == pytest.approx(expected, rel=1e-9)
+    assert res.timeline.index[0] == pd.Timestamp("2000-03-31")
+    assert len(res.timeline) == 24
+
+
+def test_backtest_two_assets_monthly_rebalance(fake_data):
+    res = f.run({"AAA": 50, "BBB": 50}, 12, start=(2001, 1), rebalance="monthly")
+    m = f._monthly_returns(pd.DataFrame({"AAA": fake_data["AAA"], "BBB": fake_data["BBB"]}))
+    w = m.loc["2001-01-31":"2001-12-31"]
+    expected = 10000 * np.prod(1 + w.mean(axis=1))
+    assert res.summary["median"] == pytest.approx(expected, rel=1e-9)
+    assert set(res.assets["Ticker"]) == {"AAA", "BBB", "PORTFOLIO"}
+    assert "Max drawdown period" in res.assets.columns
+    assert res.summary["max_dd_period"] is None or " – " in res.summary["max_dd_period"]
+
+
+def test_contributions_counted(fake_data):
+    res = f.run({"AAA": 100}, 12, start=(2000, 1), monthly=100)
+    assert res.summary["invested"] == 10000 + 100 * 11
+    assert res.timeline["Invested"].iloc[-1] == 11100
+
+
+def test_biweekly_equals_monthly_equivalent(fake_data):
+    a = f.run({"AAA": 100}, 24, start=(2000, 1), biweekly=100)
+    b = f.run({"AAA": 100}, 24, start=(2000, 1), monthly=100 * 26 / 12)
+    assert a.summary["median"] == pytest.approx(b.summary["median"])
+    assert a.summary["invested"] == pytest.approx(10000 + 100 * 26 / 12 * 23)
+    with pytest.raises(f.DataError):
+        f.run({"AAA": 100}, 12, start=(2000, 1), biweekly=-5)
+
+
+def test_mixed_currencies_require_base(fake_data, monkeypatch):
+    monkeypatch.setattr(f, "currency_of", lambda s: "INR" if s == "BBB" else "USD")
+    with pytest.raises(f.DataError, match="different currencies"):
+        f.run({"AAA": 50, "BBB": 50}, 12, start=(2000, 1))
+
+
+def test_currency_conversion_changes_returns(fake_data, monkeypatch):
+    fake_data["INRUSD=X"] = make_prices("1998-01-01", 1.0, seed=9)
+    monkeypatch.setattr(f, "currency_of", lambda s: "INR" if s == "BBB" else "USD")
+    res = f.run({"AAA": 50, "BBB": 50}, 12, start=(2000, 1), base_currency="USD")
+    assert res.currency == "USD"
+    assert any("converted to USD" in n for n in res.notes)
+
+
+def test_market_suffix_resolution(fake_data):
+    fake_data["XYZ.NS"] = make_prices("1998-01-01", seed=5)
+    assert f.resolve_symbol("XYZ", ".NS") == "XYZ.NS"
+    assert f.resolve_symbol("AAA", ".NS") == "AAA"  # falls back to the plain ticker
+    assert f.resolve_symbol("XYZ.NS", ".L") == "XYZ.NS"
+
+
+def test_proxy_splice_before_inception(fake_data):
+    res = f.run({"NEW": 100}, 24, start=(2005, 1))
+    assert any("^IDX" in n and "dividends" in n for n in res.notes)
+
+
+def test_before_inception_without_proxy_errors(fake_data, monkeypatch):
+    monkeypatch.setitem(f.PROXIES, "NEW", [])
+    with pytest.raises(f.DataError, match="began trading on Jan 04, 2010"):
+        f.run({"NEW": 100}, 24, start=(2005, 1))
+
+
+def test_window_beyond_data_errors(fake_data):
+    with pytest.raises(f.DataError, match="Data only runs through"):
+        f.run({"AAA": 100}, 120, start=(2020, 1))
+
+
+def test_forecast_shape_and_order(fake_data):
+    res = f.run({"AAA": 70, "BBB": 30}, 36, history_years=15, n_sims=300, seed=0,
+                today=pd.Timestamp("2024-12-31"), monthly=100)
+    s = res.summary
+    assert res.mode == "forecast"
+    assert s["p10"] <= s["median"] <= s["p90"]
+    assert list(res.timeline.columns[:3]) == ["Pessimistic (P10)", "Median", "Optimistic (P90)"]
+    assert len(res.timeline) == 36
+
+
+def test_forecast_uses_proxy_for_young_etf(fake_data):
+    res = f.run({"NEW": 100}, 12, history_years=20, n_sims=100, seed=0,
+                today=pd.Timestamp("2024-12-31"))
+    assert any("^IDX" in n for n in res.notes)
