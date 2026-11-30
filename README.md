@@ -44,6 +44,9 @@ Forecast has two methods: **Sample history** (Monte Carlo from past returns) and
 **My own return** (a steady annual return range you choose, e.g. 6% to 10%, giving
 low, mid and high cases; tickers are not used).
 
+Turn on **Compare portfolios** to test 2 or 3 portfolios side by side (same duration,
+money and dates), with a summary table, an overlaid chart and a shareable URL.
+
 ## Command line
 
 ```

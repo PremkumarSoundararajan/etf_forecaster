@@ -176,6 +176,25 @@ def pf_df(weights: dict) -> pd.DataFrame:
     )
 
 
+def k(base: str, i: int) -> str:
+    """Session key for portfolio i (portfolio 0 keeps the original key names)."""
+    return base if i == 0 else f"{base}{i}"
+
+
+def parse_tickers(text: str) -> dict:
+    rows = {}
+    for part in text.split(","):
+        t, _, w = part.partition(":")
+        ticker = t.strip().upper()
+        if ticker:
+            rows[ticker] = float(w)
+    return rows
+
+
+PF_NAMES = ["A", "B", "C"]
+COMPARE_DEFAULTS = [{"VOO": 100}, STARTERS["Three-fund (VTI/VXUS/BND)"]]
+
+
 # ------------------------------------------------------------ state / URL
 def init_state():
     if st.session_state.get("_init"):
@@ -185,6 +204,12 @@ def init_state():
         _init=True,
         pf=pf_df(STARTERS["60/40 (VOO/BND)"]),
         pf_ver=0,
+        pf1=pf_df(COMPARE_DEFAULTS[0]),
+        pf_ver1=0,
+        pf2=pf_df(COMPARE_DEFAULTS[1]),
+        pf_ver2=0,
+        compare=False,
+        n_pf=2,
         mode="Backtest",
         market=list(MARKETS)[0],
         duration="10 years",
@@ -205,14 +230,14 @@ def init_state():
     if "tickers" not in q:
         return
     try:  # a shared link restores the scenario and runs it
-        rows = {}
-        for part in q["tickers"].split(","):
-            t, _, w = part.partition(":")
-            ticker = t.strip().upper()
-            if ticker:
-                rows[ticker] = float(w)
+        rows = parse_tickers(q["tickers"])
         if rows:
             ss["pf"] = pf_df(rows)
+        for i in (1, 2):
+            extra = parse_tickers(q.get(f"tickers{i + 1}", ""))
+            if extra:
+                ss[k("pf", i)] = pf_df(extra)
+                ss["compare"], ss["n_pf"] = True, i + 1
         ss["mode"] = "Forecast" if q.get("mode") == "forecast" else "Backtest"
         ss["duration"] = q.get("dur", ss["duration"])
         ss["amount"] = float(q.get("amount", ss["amount"]))
@@ -246,12 +271,12 @@ def on_run():
     st.session_state["run_clicked"] = True
 
 
-def apply_starter():
-    pick = st.session_state.get("starter")
+def apply_starter(i=0):
+    pick = st.session_state.get(k("starter", i))
     if pick:
-        st.session_state["pf"] = pf_df(STARTERS[pick])
-        st.session_state["pf_ver"] += 1
-        st.session_state["starter"] = None
+        st.session_state[k("pf", i)] = pf_df(STARTERS[pick])
+        st.session_state[k("pf_ver", i)] += 1
+        st.session_state[k("starter", i)] = None
 
 
 def apply_duration():
@@ -261,8 +286,8 @@ def apply_duration():
         st.session_state["dur_pick"] = None
 
 
-def normalize():
-    df = st.session_state.get("pf_latest", st.session_state["pf"]).copy()
+def normalize(i=0):
+    df = st.session_state.get(k("pf_latest", i), st.session_state[k("pf", i)]).copy()
     if df.empty:
         return
     df["Weight %"] = df["Weight %"].fillna(0)
@@ -270,14 +295,15 @@ def normalize():
     if total > 0:
         df["Weight %"] = (df["Weight %"] / total * 100).round(1)
         df.loc[df.index[-1], "Weight %"] += round(100 - df["Weight %"].sum(), 1)
-        st.session_state["pf"] = df
-        st.session_state["pf_ver"] += 1
+        st.session_state[k("pf", i)] = df
+        st.session_state[k("pf_ver", i)] += 1
 
 
 def load_example():
     st.session_state.update(
         pf=pf_df(STARTERS["60/40 (VOO/BND)"]),
         mode="Backtest",
+        compare=False,
         scenario="Dot-com bust / lost decade (Jan 2000)",
         duration="10 years",
         run_clicked=True,
@@ -292,7 +318,10 @@ def contribs():
 
 init_state()
 # Re-assigning keeps widget values alive while their widgets are hidden (e.g. mode switch).
-for _k in ("start_year", "start_month", "scenario", "history", "sims", "fc_method", "ret_range"):
+for _k in (
+    "start_year", "start_month", "scenario", "history", "sims", "fc_method", "ret_range",
+    "compare", "n_pf",
+):
     if _k in st.session_state:
         st.session_state[_k] = st.session_state[_k]
 clicked = st.session_state.pop("run_clicked", False)
@@ -308,6 +337,49 @@ st.markdown(
     </div>""",
     unsafe_allow_html=True,
 )
+
+def ss_get(key):
+    return st.session_state.get(key)
+
+
+def portfolio_editor(i: int) -> pd.DataFrame:
+    st.pills(
+        "Starter portfolios",
+        list(STARTERS),
+        key=k("starter", i),
+        on_change=apply_starter,
+        args=(i,),
+        help="Fills the table below; edit it freely.",
+    )
+    table = st.data_editor(
+        st.session_state[k("pf", i)],
+        key=f"pf_editor{i}_{st.session_state[k('pf_ver', i)]}",
+        num_rows="dynamic",
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Ticker": st.column_config.TextColumn(
+                required=True, help="e.g. VOO, AAPL, ONGC.NS"
+            ),
+            "Weight %": st.column_config.NumberColumn(
+                min_value=0.0, max_value=100.0, step=1.0, format="%.1f"
+            ),
+        },
+    )
+    table = table.dropna(subset=["Ticker"])
+    st.session_state[k("pf_latest", i)] = table
+    total = float(table["Weight %"].fillna(0).sum())
+    ok = abs(total - 100) < 0.01
+    msg_col, btn_col = st.columns([3, 2], vertical_alignment="center")
+    (msg_col.success if ok else msg_col.warning)(
+        f"Total: {total:g}%" + ("" if ok else " (must be 100%)")
+    )
+    if not ok and not table.empty:
+        btn_col.button(
+            "Scale to 100%", on_click=normalize, args=(i,), key=f"scale{i}", width="stretch"
+        )
+    return table
+
 
 # --------------------------------------------------------------- settings
 # on_click callbacks run before the script body, so the panel collapses in the same
@@ -349,38 +421,26 @@ with st.expander(
         key="rebalance",
         help="How often holdings are reset to your target weights.",
     )
-    st.pills(
-        "Starter portfolios",
-        list(STARTERS),
-        key="starter",
-        on_change=apply_starter,
-        help="Fills the table below; edit it freely.",
-    )
-    table = st.data_editor(
-        st.session_state["pf"],
-        key=f"pf_editor_{st.session_state['pf_ver']}",
-        num_rows="dynamic",
-        hide_index=True,
-        width="stretch",
-        column_config={
-            "Ticker": st.column_config.TextColumn(
-                required=True, help="e.g. VOO, AAPL, ONGC.NS"
-            ),
-            "Weight %": st.column_config.NumberColumn(
-                min_value=0.0, max_value=100.0, step=1.0, format="%.1f"
-            ),
-        },
-    )
-    table = table.dropna(subset=["Ticker"])
-    st.session_state["pf_latest"] = table
-    total = float(table["Weight %"].fillna(0).sum())
-    ok = abs(total - 100) < 0.01
-    msg_col, btn_col = st.columns([3, 2], vertical_alignment="center")
-    (msg_col.success if ok else msg_col.warning)(
-        f"Total: {total:g}%" + ("" if ok else " (must be 100%)")
-    )
-    if not ok and not table.empty:
-        btn_col.button("Scale to 100%", on_click=normalize, width="stretch")
+    assumed_now = mode == "Forecast" and ss_get("fc_method") == ASSUMED
+    if not assumed_now:
+        st.toggle(
+            "Compare portfolios",
+            key="compare",
+            help="Test up to 3 portfolios side by side with the same duration, money "
+            "and dates, e.g. VOO + BND vs VOO alone.",
+        )
+    comparing = bool(st.session_state.get("compare")) and not assumed_now
+    tables = []
+    if comparing:
+        n_pf = st.segmented_control(
+            "Portfolios to compare", [2, 3], key="n_pf", required=True
+        )
+        for i, tab in enumerate(st.tabs([f"Portfolio {n}" for n in PF_NAMES[:n_pf]])):
+            with tab:
+                tables.append(portfolio_editor(i))
+    else:
+        tables.append(portfolio_editor(0))
+    table = tables[0]
 
     col1, col2, col3 = st.columns([1, 1, 1])
     with col1:
@@ -447,6 +507,7 @@ if backtest:
     preset = SCENARIOS.get(ss["scenario"])
     start = preset or (int(ss["start_year"]), int(ss["start_month"]))
 assumed = (not backtest) and ss.get("fc_method") == ASSUMED
+compare = bool(ss.get("compare")) and not assumed
 
 
 @st.cache_data(show_spinner=False)
@@ -483,7 +544,8 @@ def fail(message):
     st.rerun()
 
 
-def write_params(assets, start):
+def write_params(all_assets, start):
+    assets = all_assets[0]
     q = {
         "tickers": ",".join(f"{t}:{w:g}" for t, w in assets),
         "mode": "backtest" if start else "forecast",
@@ -495,6 +557,8 @@ def write_params(assets, start):
         "mkt": ss["market"],
         "cur": ss["currency"],
     }
+    for i, extra in enumerate(all_assets[1:], start=2):
+        q[f"tickers{i}"] = ",".join(f"{t}:{w:g}" for t, w in extra)
     if start:
         q["start"] = f"{start[0]}-{start[1]:02d}"
     elif assumed:
@@ -509,13 +573,23 @@ def write_params(assets, start):
 if clicked:
     try:
         months = f.parse_duration(ss["duration"])
-        assets = tuple(
-            (str(t).strip().upper(), float(w))
-            for t, w in zip(table["Ticker"], table["Weight %"].fillna(0))
-            if str(t).strip()
-        )
-        if not assets and not assumed:
-            raise f.DataError("Add at least one valid ticker before running.")
+        all_assets = [
+            tuple(
+                (str(t).strip().upper(), float(w))
+                for t, w in zip(tb["Ticker"], tb["Weight %"].fillna(0))
+                if str(t).strip()
+            )
+            for tb in (tables if compare else tables[:1])
+        ]
+        assets = all_assets[0]
+        if not assumed:
+            for n, a in zip(PF_NAMES, all_assets):
+                if not a:
+                    raise f.DataError(
+                        f"Add at least one valid ticker to Portfolio {n} before running."
+                        if compare
+                        else "Add at least one valid ticker before running."
+                    )
         with st.spinner("Fetching data and calculating..."):
             if assumed:
                 lo, hi = ss["ret_range"]
@@ -531,21 +605,35 @@ if clicked:
                         else ("USD" if MARKETS[ss["market"]] == "" else "")
                     ),
                 )
+                results = [res]
             else:
-                res = compute(
-                    assets,
-                    months,
-                    start,
-                    ss["amount"],
-                    *contribs(),
-                    ss["rebalance"],
-                    ss.get("history", 10),
-                    ss.get("sims", 5000),
-                    None if ss["currency"] == CURRENCIES[0] else ss["currency"],
-                    MARKETS[ss["market"]],
-                )
-        ss.update(res=res, months=months, err=None)
-        write_params(assets, start)
+                results = []
+                for n, a in zip(PF_NAMES, all_assets):
+                    try:
+                        results.append(
+                            compute(
+                                a,
+                                months,
+                                start,
+                                ss["amount"],
+                                *contribs(),
+                                ss["rebalance"],
+                                ss.get("history", 10),
+                                ss.get("sims", 5000),
+                                None if ss["currency"] == CURRENCIES[0] else ss["currency"],
+                                MARKETS[ss["market"]],
+                            )
+                        )
+                    except f.DataError as e:
+                        raise f.DataError(f"Portfolio {n}: {e}" if compare else str(e))
+                res = results[0]
+        cmp_data = (
+            [(n, a, r) for n, a, r in zip(PF_NAMES, all_assets, results)]
+            if compare
+            else None
+        )
+        ss.update(res=res, cmp=cmp_data, months=months, err=None)
+        write_params(all_assets, start)
     except f.DataError as e:
         fail(str(e))
     except Exception as e:
@@ -658,6 +746,142 @@ def make_drawdown_chart():
         )
         .properties(height=210)
     )
+
+
+def short_label(name, assets, limit=3):
+    parts = [f"{t} {w:g}" for t, w in assets[:limit]]
+    extra = f" +{len(assets) - limit}" if len(assets) > limit else ""
+    return f"{name}: " + ", ".join(parts) + extra
+
+
+def render_compare(cmp_data):
+    PALETTE = [BLUE, "#10B981", "#8B5CF6"]
+    labels = [short_label(n, a) for n, a, _ in cmp_data]
+    main = "Portfolio" if is_bt else "Median"
+    st.subheader(
+        f"Comparing {len(cmp_data)} portfolios: {res.period} ({months // 12}y {months % 12}m)"
+    )
+    rows = []
+    for lab, (_, _, r) in zip(labels, cmp_data):
+        r_s = r.summary
+        row = {
+            "Portfolio": lab,
+            "Final value": round(r_s["median"]),
+            "Gain %": r_s["gain_pct"],
+            "Ann. return %": r_s["ann_pct"],
+            "Max drawdown %": r_s["max_dd_pct"],
+        }
+        if not is_bt:
+            row["Chance of loss %"] = r_s["prob_loss"] * 100
+            row["Pessimistic (P10)"] = round(r_s["p10"])
+            row["Optimistic (P90)"] = round(r_s["p90"])
+        rows.append(row)
+    cmp_df = pd.DataFrame(rows)
+    best = cmp_df.loc[cmp_df["Final value"].idxmax(), "Portfolio"]
+    st.markdown(
+        f'<div class="summary-strip"><b>{"Highest final value" if is_bt else "Highest median"}:'
+        f"</b> {best} &nbsp;•&nbsp; <b>Invested:</b> {money(s['invested'])} each</div>",
+        unsafe_allow_html=True,
+    )
+    final_label = f"{'Final' if is_bt else 'Median final'} value ({cur})" if cur else "Final value"
+    st.dataframe(
+        cmp_df,
+        hide_index=True,
+        width="stretch",
+        column_config={
+            "Final value": st.column_config.NumberColumn(final_label, format="localized"),
+            "Gain %": st.column_config.NumberColumn(format="%.1f"),
+            "Ann. return %": st.column_config.NumberColumn(format="%.1f"),
+            "Max drawdown %": st.column_config.NumberColumn(format="%.1f"),
+            "Chance of loss %": st.column_config.NumberColumn(format="%.1f"),
+            "Pessimistic (P10)": st.column_config.NumberColumn(format="localized"),
+            "Optimistic (P90)": st.column_config.NumberColumn(format="localized"),
+        },
+    )
+    view = "Value"
+    if is_bt:
+        view = st.segmented_control(
+            "Chart view", ["Value", "Drawdown %"], key="cmp_view", default="Value"
+        ) or "Value"
+    frames = []
+    for lab, (_, _, r) in zip(labels, cmp_data):
+        series = r.timeline[main]
+        if view == "Drawdown %":
+            series = (series / series.cummax() - 1.0) * 100.0
+        frames.append(pd.DataFrame({"Date": series.index, "Series": lab, "Value": series.values}))
+    domain = list(labels)
+    colors = PALETTE[: len(labels)]
+    dashes = [[1, 0]] * len(labels)
+    if view == "Value":
+        inv = cmp_data[0][2].timeline["Invested"]
+        frames.append(pd.DataFrame({"Date": inv.index, "Series": "Invested", "Value": inv.values}))
+        domain.append("Invested")
+        colors.append("#94A3B8")
+        dashes.append([5, 4])
+    long = pd.concat(frames)
+    chart = (
+        alt.Chart(long)
+        .mark_line(strokeWidth=2.5)
+        .encode(
+            x=alt.X("Date:T", title=None, axis=alt.Axis(format="%b %Y")),
+            y=alt.Y(
+                "Value:Q",
+                title="Drawdown (%)" if view == "Drawdown %" else f"Value ({unit_label})",
+                axis=alt.Axis(format=".0f" if view == "Drawdown %" else "~s"),
+            ),
+            color=alt.Color(
+                "Series:N",
+                scale=alt.Scale(domain=domain, range=colors),
+                legend=alt.Legend(orient="bottom", title=None, columns=1),
+            ),
+            strokeDash=alt.StrokeDash(
+                "Series:N", legend=None, scale=alt.Scale(domain=domain, range=dashes)
+            ),
+            tooltip=[
+                alt.Tooltip("Date:T", title="Date", format="%b %d, %Y"),
+                alt.Tooltip("Series:N", title="Series"),
+                alt.Tooltip("Value:Q", title="Value", format=",.1f" if view != "Value" else ",.0f"),
+            ],
+        )
+        .properties(height=330)
+    )
+    st.altair_chart(chart, width="stretch")
+    if not is_bt:
+        st.caption("Lines show the median outcome of each portfolio's simulations.")
+
+
+if ss.get("cmp"):
+    tab_c, tab_h, tab_n = st.tabs(
+        ["Compare", "Holdings", f"Data notes ({sum(len(r.notes) for _, _, r in ss['cmp'])})"]
+    )
+    with tab_c:
+        render_compare(ss["cmp"])
+        wide = pd.concat(
+            [
+                r.timeline[["Portfolio" if is_bt else "Median"]].rename(
+                    columns={"Portfolio" if is_bt else "Median": f"Portfolio {n}"}
+                )
+                for n, _, r in ss["cmp"]
+            ],
+            axis=1,
+        )
+        st.download_button(
+            "Download comparison (CSV)", wide.to_csv().encode(), "comparison.csv", "text/csv"
+        )
+        st.caption("The page URL holds all portfolios: copy it to share this comparison.")
+    with tab_h:
+        for n, a, r in ss["cmp"]:
+            st.markdown(f"**{short_label(n, a, limit=6)}**")
+            st.dataframe(r.assets, hide_index=True, width="stretch")
+    with tab_n:
+        any_note = False
+        for n, _, r in ss["cmp"]:
+            for note in r.notes:
+                any_note = True
+                st.markdown(f"- **Portfolio {n}:** {note}")
+        if not any_note:
+            st.write("No proxy or currency adjustments were needed.")
+    st.stop()
 
 
 tab_overview, tab_holdings, tab_notes = st.tabs(
