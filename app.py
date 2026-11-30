@@ -4,7 +4,13 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+import importlib
+
 import forecaster as f
+
+# After a redeploy the server may keep a stale cached copy of the module.
+if not hasattr(f, "run_assumed"):
+    f = importlib.reload(f)
 
 st.set_page_config(
     page_title="Portfolio Forecaster",
