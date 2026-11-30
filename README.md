@@ -40,6 +40,10 @@ UI features: Backtest/Forecast switch, starter portfolios, "Scale to 100%", quic
 duration picks, results tabs (Overview, Holdings, Data notes), CSV downloads, and
 shareable URLs (the address bar updates after each run, so copying it reproduces the scenario).
 
+Forecast has two methods: **Sample history** (Monte Carlo from past returns) and
+**My own return** (a steady annual return range you choose, e.g. 6% to 10%, giving
+low, mid and high cases; tickers are not used).
+
 ## Command line
 
 ```

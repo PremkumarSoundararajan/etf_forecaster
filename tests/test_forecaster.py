@@ -138,3 +138,23 @@ def test_forecast_uses_proxy_for_young_etf(fake_data):
     res = f.run({"NEW": 100}, 12, history_years=20, n_sims=100, seed=0,
                 today=pd.Timestamp("2024-12-31"))
     assert any("^IDX" in n for n in res.notes)
+
+
+def test_assumed_return_compounds_and_orders_cases():
+    res = f.run_assumed(120, 6, 10, initial=10000, today=pd.Timestamp("2024-12-31"))
+    s = res.summary
+    assert s["p10"] == pytest.approx(10000 * 1.06**10, rel=1e-9)
+    assert s["p90"] == pytest.approx(10000 * 1.10**10, rel=1e-9)
+    assert s["p10"] < s["median"] < s["p90"]
+    assert s["ann_pct"] == 8 and res.mode == "assumed"
+    assert list(res.timeline.columns)[-1] == "Invested" and len(res.timeline) == 120
+
+
+def test_assumed_return_contributions_and_swapped_range():
+    a = f.run_assumed(24, 10, 6, initial=1000, monthly=100)
+    b = f.run_assumed(24, 6, 10, initial=1000, monthly=50, biweekly=0)
+    assert a.summary["invested"] == 1000 + 100 * 23
+    assert a.summary["p10"] < a.summary["p90"]
+    assert b.summary["invested"] == 1000 + 50 * 23
+    with pytest.raises(f.DataError):
+        f.run_assumed(0, 5, 8)

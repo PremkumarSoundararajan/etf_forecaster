@@ -338,6 +338,60 @@ def run(assets: dict[str, float], months: int, start: tuple[int, int] | None = N
                      history_years, n_sims, seed, today, base_currency)
 
 
+def run_assumed(months: int, low: float, high: float, initial: float = 10000.0,
+                monthly: float = 0.0, biweekly: float = 0.0, currency: str = "",
+                today: pd.Timestamp | None = None) -> PortfolioResult:
+    """Forecast with user-chosen constant annual returns (percent): low, mid and high cases.
+
+    No market data is used. The cash-flow timing matches `evaluate`: the initial amount
+    goes in at the start of month 1 and recurring contributions at the start of later months.
+    """
+    if months < 1:
+        raise DataError("Duration must be at least 1 month.")
+    if initial <= 0:
+        raise DataError("Initial investment must be above 0.")
+    if monthly < 0 or biweekly < 0:
+        raise DataError("Contributions cannot be negative.")
+    low, high = sorted((float(low), float(high)))
+    if low <= -100:
+        raise DataError("Annual return must be above -100%.")
+    monthly = monthly + biweekly * 26 / 12
+    mid = (low + high) / 2
+    rates = {"Low": low, "Mid": mid, "High": high}
+
+    paths = {}
+    for name, r in rates.items():
+        mr = (1 + r / 100) ** (1 / 12) - 1
+        v, out = 0.0, np.empty(months)
+        for m in range(months):
+            v = (v + (initial if m == 0 else monthly)) * (1 + mr)
+            out[m] = v
+        paths[name] = out
+
+    today = (today or pd.Timestamp.today()).normalize()
+    labels = pd.date_range(today + pd.offsets.MonthEnd(0), periods=months, freq="ME")
+    tag = {k: f"{k} ({r:g}%/yr)" for k, r in rates.items()}
+    timeline = pd.DataFrame({
+        tag["Low"]: paths["Low"], tag["Mid"]: paths["Mid"], tag["High"]: paths["High"],
+        "Invested": initial + monthly * np.arange(months),
+    }, index=labels)
+    invested = initial + monthly * (months - 1)
+    final = {k: float(p[-1]) for k, p in paths.items()}
+    summary = {
+        "invested": invested, "p10": final["Low"], "median": final["Mid"],
+        "p90": final["High"], "gain_pct": (final["Mid"] / invested - 1) * 100,
+        "ann_pct": mid, "max_dd_pct": float("nan"), "max_dd_period": None,
+        "prob_loss": float("nan"),
+    }
+    assets = pd.DataFrame([
+        {"Scenario": k, "Annual return %": r, "Final value": final[k],
+         "Gain %": (final[k] / invested - 1) * 100} for k, r in rates.items()])
+    notes = [f"Assumes a steady {low:g}% (low), {mid:g}% (mid) and {high:g}% (high) a year, "
+             "with no market ups and downs, fees or taxes. Tickers are not used."]
+    return PortfolioResult("assumed", f"next {months} months", months, summary, timeline,
+                           assets, notes, currency)
+
+
 def _backtest(tickers, w, start, months, initial, monthly, rebalance, base):
     first_label = pd.Timestamp(start[0], start[1], 1) + pd.offsets.MonthEnd(0)
     need = first_label - pd.offsets.MonthEnd(1)  # price at the start of the window
