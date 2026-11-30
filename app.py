@@ -34,6 +34,7 @@ st.markdown(
         background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.3);
     }
     h2, h3 {letter-spacing: -0.01em;}
+    [data-testid="stExpander"] h3 {font-size: 1.15rem !important; margin-bottom: 0.2rem;}
     [data-testid="stExpander"] {
         border-radius: 1rem; border: 1px solid rgba(37, 99, 235, 0.25);
         box-shadow: 0 4px 18px rgba(15, 23, 42, 0.07);
@@ -94,6 +95,12 @@ st.markdown(
     }
     @media (max-width: 640px) {
         .hero {padding: 1.1rem 1.1rem;}
+        .st-key-money_row [data-testid="stColumn"]:first-child {
+            min-width: 55% !important; flex: 1 1 55% !important;
+        }
+        .st-key-money_row [data-testid="stColumn"]:last-child {
+            min-width: 35% !important; flex: 1 1 35% !important;
+        }
         [data-testid="stMetricValue"] {font-size: 1.35rem;}
         /* keep KPI cards two-up on phones instead of one tall stack */
         .st-key-kpis [data-testid="stColumn"] {
@@ -176,8 +183,8 @@ def init_state():
         duration="10 years",
         currency=CURRENCIES[0],
         amount=10000.0,
-        monthly=0.0,
-        biweekly=0.0,
+        contrib=0.0,
+        freq="Monthly",
         rebalance="annual",
         scenario=CUSTOM,
         start_year=2000,
@@ -201,8 +208,11 @@ def init_state():
         ss["mode"] = "Forecast" if q.get("mode") == "forecast" else "Backtest"
         ss["duration"] = q.get("dur", ss["duration"])
         ss["amount"] = float(q.get("amount", ss["amount"]))
-        ss["monthly"] = float(q.get("monthly", 0))
-        ss["biweekly"] = float(q.get("biweekly", 0))
+        monthly, biweekly = float(q.get("monthly", 0)), float(q.get("biweekly", 0))
+        if biweekly and not monthly:
+            ss["contrib"], ss["freq"] = biweekly, "Biweekly"
+        else:
+            ss["contrib"], ss["freq"] = round(monthly + biweekly * 26 / 12, 2), "Monthly"
         ss["rebalance"] = (
             q.get("reb", "annual")
             if q.get("reb") in ("annual", "monthly", "none")
@@ -263,7 +273,16 @@ def load_example():
     st.session_state["pf_ver"] += 1
 
 
+def contribs():
+    amt = float(st.session_state["contrib"])
+    return (amt, 0.0) if st.session_state["freq"] == "Monthly" else (0.0, amt)
+
+
 init_state()
+# Re-assigning keeps widget values alive while their widgets are hidden (e.g. mode switch).
+for _k in ("start_year", "start_month", "scenario", "history", "sims"):
+    if _k in st.session_state:
+        st.session_state[_k] = st.session_state[_k]
 clicked = st.session_state.pop("run_clicked", False)
 force_open = st.session_state.pop("force_open", False)
 expanded = force_open or not clicked
@@ -295,12 +314,27 @@ with st.expander(
     backtest = mode == "Backtest"
 
     st.subheader("1. Portfolio")
-    st.selectbox(
-        "Market for tickers without a suffix",
+    m1, m2, m3 = st.columns(3)
+    m1.selectbox(
+        "Market for bare tickers",
         list(MARKETS),
         key="market",
         help="e.g. India NSE turns ONGC into ONGC.NS. You can also type full Yahoo "
         "symbols (ONGC.NS, VOD.L, SAP.DE) to mix markets.",
+    )
+    m2.selectbox(
+        "Currency",
+        CURRENCIES,
+        key="currency",
+        help="Native uses each holding's own currency (fine when all share one). "
+        "Pick one to convert mixed-market portfolios; exchange-rate moves "
+        "are included.",
+    )
+    m3.selectbox(
+        "Rebalancing",
+        ["annual", "monthly", "none"],
+        key="rebalance",
+        help="How often holdings are reset to your target weights.",
     )
     st.pills(
         "Starter portfolios",
@@ -335,69 +369,51 @@ with st.expander(
     if not ok and not table.empty:
         btn_col.button("Scale to 100%", on_click=normalize, width="stretch")
 
-    st.pills(
-        "Quick duration",
-        list(DURATIONS),
-        key="dur_pick",
-        on_change=apply_duration,
-        help="Sets the duration box below.",
-    )
-
-    with st.form("settings_form", border=False):
-        col1, col2, col3 = st.columns(3)
-        with col1:
-            st.subheader("2. Duration")
-            st.text_input(
-                "How long?",
-                key="duration",
-                help="e.g. 10 years, 18 months, 5 years 6 months, 2y6m",
-            )
-        with col2:
-            st.subheader("3. Money")
-            st.selectbox(
-                "Currency",
-                CURRENCIES,
-                key="currency",
-                help="Native uses each holding's own currency (fine when all share one). "
-                "Pick one to convert mixed-market portfolios; exchange-rate moves "
-                "are included.",
-            )
-            st.number_input("Initial investment", 1.0, step=1000.0, key="amount")
-            st.number_input(
-                "Monthly contribution", 0.0, step=100.0, key="monthly"
-            )
-            st.number_input(
-                "Biweekly contribution",
-                0.0,
-                step=50.0,
-                key="biweekly",
-                help="Every 2 weeks (26/year), counted as 26/12 per month",
-            )
-            st.selectbox(
-                "Rebalancing",
-                ["annual", "monthly", "none"],
-                key="rebalance",
-                help="How often holdings are reset to your target weights.",
-            )
-        with col3:
-            st.subheader("4. When")
-            start = None
-            if backtest:
-                st.selectbox(
-                    "Quick scenario",
-                    list(SCENARIOS),
-                    key="scenario",
-                    help="Overrides the year/month below when not Custom.",
-                )
-                c1, c2 = st.columns(2)
-                c1.number_input("Start year", 1950, today.year, key="start_year")
-                c2.selectbox("Start month", range(1, 13), key="start_month")
-            else:
-                st.slider("Years of history to sample", 3, 30, key="history")
-                st.select_slider("Simulations", [1000, 5000, 10000], key="sims")
-        st.form_submit_button(
-            "Run", type="primary", on_click=on_run, width="stretch"
+    col1, col2, col3 = st.columns([1, 1, 1])
+    with col1:
+        st.subheader("2. Duration")
+        st.text_input(
+            "How long?",
+            key="duration",
+            help="e.g. 10 years, 18 months, 5 years 6 months, 2y6m",
         )
+        st.pills(
+            "Quick pick",
+            list(DURATIONS),
+            key="dur_pick",
+            on_change=apply_duration,
+            label_visibility="collapsed",
+        )
+    with col2:
+        st.subheader("3. Money")
+        st.number_input("Initial investment", 1.0, step=1000.0, key="amount")
+        with st.container(key="money_row"):
+            c_amt, c_freq = st.columns([3, 2])
+            c_amt.number_input(
+                "Add regularly",
+                0.0,
+                step=100.0,
+                key="contrib",
+                help="Optional recurring contribution. Biweekly is 26 deposits a year.",
+            )
+            c_freq.selectbox("Every", ["Monthly", "Biweekly"], key="freq")
+    with col3:
+        st.subheader("4. When")
+        start = None
+        if backtest:
+            st.selectbox(
+                "Quick scenario",
+                list(SCENARIOS),
+                key="scenario",
+                help="Overrides the year/month below when not Custom.",
+            )
+            c1, c2 = st.columns(2)
+            c1.number_input("Start year", 1950, today.year, key="start_year")
+            c2.selectbox("Start month", range(1, 13), key="start_month")
+        else:
+            st.slider("Years of history to sample", 3, 30, key="history")
+            st.select_slider("Simulations", [1000, 5000, 10000], key="sims")
+    st.button("Run", type="primary", on_click=on_run, width="stretch")
 
 ss = st.session_state
 if backtest:
@@ -445,8 +461,8 @@ def write_params(assets, start):
         "mode": "backtest" if start else "forecast",
         "dur": ss["duration"],
         "amount": f"{ss['amount']:g}",
-        "monthly": f"{ss['monthly']:g}",
-        "biweekly": f"{ss['biweekly']:g}",
+        "monthly": f"{contribs()[0]:g}",
+        "biweekly": f"{contribs()[1]:g}",
         "reb": ss["rebalance"],
         "mkt": ss["market"],
         "cur": ss["currency"],
@@ -454,7 +470,7 @@ def write_params(assets, start):
     if start:
         q["start"] = f"{start[0]}-{start[1]:02d}"
     else:
-        q.update(history=str(ss["history"]), sims=str(ss["sims"]))
+        q.update(history=str(ss.get("history", 10)), sims=str(ss.get("sims", 5000)))
     st.query_params.clear()
     st.query_params.update(q)
 
@@ -475,11 +491,10 @@ if clicked:
                 months,
                 start,
                 ss["amount"],
-                ss["monthly"],
-                ss["biweekly"],
+                *contribs(),
                 ss["rebalance"],
-                ss["history"],
-                ss["sims"],
+                ss.get("history", 10),
+                ss.get("sims", 5000),
                 None if ss["currency"] == CURRENCIES[0] else ss["currency"],
                 MARKETS[ss["market"]],
             )
