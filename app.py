@@ -6,21 +6,42 @@ import streamlit as st
 
 import forecaster as f
 
-st.set_page_config(page_title="Portfolio Forecaster", layout="wide",
-                   initial_sidebar_state="collapsed")
+st.set_page_config(
+    page_title="Portfolio Forecaster",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
 
 st.markdown(
     """<style>
     .block-container {padding-top: 2rem; max-width: 1200px;}
     h1 {font-size: clamp(1.5rem, 5vw, 2.4rem) !important; line-height: 1.2;}
     button, [role="tab"] {min-height: 44px;}            /* comfortable touch targets */
-    [data-testid="stMetricValue"] {font-size: 1.7rem;}
-    [data-testid="stMetricValue"] > div {overflow: visible; text-overflow: clip; white-space: normal;}
+    [data-testid="stMetricValue"] {
+        font-size: 1.7rem;
+        font-variant-numeric: tabular-nums;
+    }
+    [data-testid="stMetricValue"] > div {
+        overflow: visible;
+        text-overflow: clip;
+        white-space: normal;
+    }
+    .summary-strip {
+        padding: 0.7rem 1rem;
+        border-radius: 0.65rem;
+        border: 1px solid rgba(128, 128, 128, 0.22);
+        background: rgba(128, 128, 128, 0.06);
+        font-size: 0.92rem;
+        line-height: 1.45;
+        margin: 0.5rem 0 0.9rem 0;
+    }
     @media (max-width: 640px) {
         [data-testid="stMetricValue"] {font-size: 1.35rem;}
         /* keep KPI cards two-up on phones instead of one tall stack */
         .st-key-kpis [data-testid="stColumn"] {
-            min-width: calc(50% - 1rem) !important; flex: 1 1 calc(50% - 1rem) !important;}
+            min-width: calc(50% - 1rem) !important;
+            flex: 1 1 calc(50% - 1rem) !important;
+        }
     }
     </style>""",
     unsafe_allow_html=True,
@@ -37,24 +58,50 @@ SCENARIOS = {
     "2022 tech rout (Jan 2022)": (2022, 1),
 }
 MARKETS = {
-    "US (no suffix)": "", "India NSE (.NS)": ".NS", "India BSE (.BO)": ".BO",
-    "UK London (.L)": ".L", "Canada TSX (.TO)": ".TO", "Germany (.DE)": ".DE",
-    "Japan (.T)": ".T", "Australia (.AX)": ".AX", "Hong Kong (.HK)": ".HK",
+    "US (no suffix)": "",
+    "India NSE (.NS)": ".NS",
+    "India BSE (.BO)": ".BO",
+    "UK London (.L)": ".L",
+    "Canada TSX (.TO)": ".TO",
+    "Germany (.DE)": ".DE",
+    "Japan (.T)": ".T",
+    "Australia (.AX)": ".AX",
+    "Hong Kong (.HK)": ".HK",
 }
-CURRENCIES = ["Native (no conversion)", "USD", "INR", "EUR", "GBP", "CAD", "JPY", "AUD", "HKD"]
-SYMBOLS = {"USD": "$", "INR": "₹", "EUR": "€", "GBP": "£", "JPY": "¥", "CAD": "C$",
-           "AUD": "A$", "HKD": "HK$"}
+CURRENCIES = [
+    "Native (no conversion)",
+    "USD",
+    "INR",
+    "EUR",
+    "GBP",
+    "CAD",
+    "JPY",
+    "AUD",
+    "HKD",
+]
+SYMBOLS = {
+    "USD": "$",
+    "INR": "₹",
+    "EUR": "€",
+    "GBP": "£",
+    "JPY": "¥",
+    "CAD": "C$",
+    "AUD": "A$",
+    "HKD": "HK$",
+}
 STARTERS = {
     "60/40 (VOO/BND)": {"VOO": 60, "BND": 40},
     "Three-fund (VTI/VXUS/BND)": {"VTI": 50, "VXUS": 30, "BND": 20},
     "Tech tilt (QQQ/VOO)": {"QQQ": 60, "VOO": 40},
 }
 DURATIONS = {"1y": "1 year", "5y": "5 years", "10y": "10 years", "20y": "20 years"}
-BLUE, AMBER = "#3B82F6", "#F59E0B"  # colour-blind-safe pair
+BLUE, AMBER, CORAL = "#3B82F6", "#F59E0B", "#EF4444"  # colour-blind-safe palette
 
 
 def pf_df(weights: dict) -> pd.DataFrame:
-    return pd.DataFrame({"Ticker": list(weights), "Weight %": [float(v) for v in weights.values()]})
+    return pd.DataFrame(
+        {"Ticker": list(weights), "Weight %": [float(v) for v in weights.values()]}
+    )
 
 
 # ------------------------------------------------------------ state / URL
@@ -62,10 +109,25 @@ def init_state():
     if st.session_state.get("_init"):
         return
     ss = st.session_state
-    ss.update(_init=True, pf=pf_df(STARTERS["60/40 (VOO/BND)"]), pf_ver=0, mode="Backtest",
-              market=list(MARKETS)[0], duration="10 years", currency=CURRENCIES[0],
-              amount=10000.0, monthly=0.0, biweekly=0.0, rebalance="annual", scenario=CUSTOM,
-              start_year=2000, start_month=1, history=10, sims=5000)
+    ss.update(
+        _init=True,
+        pf=pf_df(STARTERS["60/40 (VOO/BND)"]),
+        pf_ver=0,
+        mode="Backtest",
+        market=list(MARKETS)[0],
+        duration="10 years",
+        currency=CURRENCIES[0],
+        amount=10000.0,
+        monthly=0.0,
+        biweekly=0.0,
+        rebalance="annual",
+        scenario=CUSTOM,
+        start_year=2000,
+        start_month=1,
+        history=10,
+        sims=5000,
+        chart_view="Value",
+    )
     q = st.query_params
     if "tickers" not in q:
         return
@@ -73,14 +135,21 @@ def init_state():
         rows = {}
         for part in q["tickers"].split(","):
             t, _, w = part.partition(":")
-            rows[t.strip().upper()] = float(w)
-        ss["pf"] = pf_df(rows)
+            ticker = t.strip().upper()
+            if ticker:
+                rows[ticker] = float(w)
+        if rows:
+            ss["pf"] = pf_df(rows)
         ss["mode"] = "Forecast" if q.get("mode") == "forecast" else "Backtest"
         ss["duration"] = q.get("dur", ss["duration"])
         ss["amount"] = float(q.get("amount", ss["amount"]))
         ss["monthly"] = float(q.get("monthly", 0))
         ss["biweekly"] = float(q.get("biweekly", 0))
-        ss["rebalance"] = q.get("reb", "annual") if q.get("reb") in ("annual", "monthly", "none") else "annual"
+        ss["rebalance"] = (
+            q.get("reb", "annual")
+            if q.get("reb") in ("annual", "monthly", "none")
+            else "annual"
+        )
         ss["market"] = q["mkt"] if q.get("mkt") in MARKETS else ss["market"]
         ss["currency"] = q["cur"] if q.get("cur") in CURRENCIES else ss["currency"]
         if "start" in q:
@@ -114,6 +183,8 @@ def apply_duration():
 
 def normalize():
     df = st.session_state.get("pf_latest", st.session_state["pf"]).copy()
+    if df.empty:
+        return
     df["Weight %"] = df["Weight %"].fillna(0)
     total = df["Weight %"].sum()
     if total > 0:
@@ -124,9 +195,13 @@ def normalize():
 
 
 def load_example():
-    st.session_state.update(pf=pf_df(STARTERS["60/40 (VOO/BND)"]), mode="Backtest",
-                            scenario="Dot-com bust / lost decade (Jan 2000)",
-                            duration="10 years", run_clicked=True)
+    st.session_state.update(
+        pf=pf_df(STARTERS["60/40 (VOO/BND)"]),
+        mode="Backtest",
+        scenario="Dot-com bust / lost decade (Jan 2000)",
+        duration="10 years",
+        run_clicked=True,
+    )
     st.session_state["pf_ver"] += 1
 
 
@@ -136,30 +211,54 @@ force_open = st.session_state.pop("force_open", False)
 expanded = force_open or not clicked
 
 st.title("Stock, ETF & Mutual Fund Portfolio Forecaster")
-st.caption("Backtest or forecast portfolios of stocks, ETFs and mutual funds from most world markets.")
+st.caption(
+    "Backtest or forecast portfolios of stocks, ETFs and mutual funds from most world markets."
+)
 
 # --------------------------------------------------------------- settings
 # on_click callbacks run before the script body, so the panel collapses in the same
 # pass as Run, keeping results in view on phones.
-with st.expander("⚙️ Settings" if expanded else "⚙️ Settings (tap to edit)", expanded=expanded):
-    mode = st.segmented_control("Mode", ["Backtest", "Forecast"], key="mode", required=True,
-                                help="Backtest replays real history from a start date you pick. "
-                                     "Forecast simulates the future from today.")
+with st.expander(
+    "⚙️ Settings" if expanded else "⚙️ Settings (tap to edit)", expanded=expanded
+):
+    mode = st.segmented_control(
+        "Mode",
+        ["Backtest", "Forecast"],
+        key="mode",
+        required=True,
+        help="Backtest replays real history from a start date you pick. "
+        "Forecast simulates the future from today.",
+    )
     backtest = mode == "Backtest"
 
     st.subheader("1. Portfolio")
-    st.selectbox("Market for tickers without a suffix", list(MARKETS), key="market",
-                 help="e.g. India NSE turns ONGC into ONGC.NS. You can also type full Yahoo "
-                      "symbols (ONGC.NS, VOD.L, SAP.DE) to mix markets.")
-    st.pills("Starter portfolios", list(STARTERS), key="starter", on_change=apply_starter,
-             help="Fills the table below; edit it freely.")
+    st.selectbox(
+        "Market for tickers without a suffix",
+        list(MARKETS),
+        key="market",
+        help="e.g. India NSE turns ONGC into ONGC.NS. You can also type full Yahoo "
+        "symbols (ONGC.NS, VOD.L, SAP.DE) to mix markets.",
+    )
+    st.pills(
+        "Starter portfolios",
+        list(STARTERS),
+        key="starter",
+        on_change=apply_starter,
+        help="Fills the table below; edit it freely.",
+    )
     table = st.data_editor(
-        st.session_state["pf"], key=f"pf_editor_{st.session_state['pf_ver']}",
-        num_rows="dynamic", hide_index=True, width="stretch",
+        st.session_state["pf"],
+        key=f"pf_editor_{st.session_state['pf_ver']}",
+        num_rows="dynamic",
+        hide_index=True,
+        width="stretch",
         column_config={
-            "Ticker": st.column_config.TextColumn(required=True, help="e.g. VOO, AAPL, ONGC.NS"),
-            "Weight %": st.column_config.NumberColumn(min_value=0.0, max_value=100.0,
-                                                      step=1.0, format="%.1f"),
+            "Ticker": st.column_config.TextColumn(
+                required=True, help="e.g. VOO, AAPL, ONGC.NS"
+            ),
+            "Weight %": st.column_config.NumberColumn(
+                min_value=0.0, max_value=100.0, step=1.0, format="%.1f"
+            ),
         },
     )
     table = table.dropna(subset=["Ticker"])
@@ -168,44 +267,74 @@ with st.expander("⚙️ Settings" if expanded else "⚙️ Settings (tap to edi
     ok = abs(total - 100) < 0.01
     msg_col, btn_col = st.columns([3, 2], vertical_alignment="center")
     (msg_col.success if ok else msg_col.warning)(
-        f"Total: {total:g}%" + ("" if ok else " (must be 100%)"))
-    if not ok:
+        f"Total: {total:g}%" + ("" if ok else " (must be 100%)")
+    )
+    if not ok and not table.empty:
         btn_col.button("Scale to 100%", on_click=normalize, width="stretch")
 
-    st.pills("Quick duration", list(DURATIONS), key="dur_pick", on_change=apply_duration,
-             help="Sets the duration box below.")
+    st.pills(
+        "Quick duration",
+        list(DURATIONS),
+        key="dur_pick",
+        on_change=apply_duration,
+        help="Sets the duration box below.",
+    )
 
     with st.form("settings_form", border=False):
         col1, col2, col3 = st.columns(3)
         with col1:
             st.subheader("2. Duration")
-            st.text_input("How long?", key="duration",
-                          help="e.g. 10 years, 18 months, 5 years 6 months, 2y6m")
+            st.text_input(
+                "How long?",
+                key="duration",
+                help="e.g. 10 years, 18 months, 5 years 6 months, 2y6m",
+            )
         with col2:
             st.subheader("3. Money")
-            st.selectbox("Currency", CURRENCIES, key="currency",
-                         help="Native uses each holding's own currency (fine when all share one). "
-                              "Pick one to convert mixed-market portfolios; exchange-rate moves "
-                              "are included.")
+            st.selectbox(
+                "Currency",
+                CURRENCIES,
+                key="currency",
+                help="Native uses each holding's own currency (fine when all share one). "
+                "Pick one to convert mixed-market portfolios; exchange-rate moves "
+                "are included.",
+            )
             st.number_input("Initial investment", 1.0, step=1000.0, key="amount")
-            st.number_input("Monthly contribution", 0.0, step=100.0, key="monthly")
-            st.number_input("Biweekly contribution", 0.0, step=50.0, key="biweekly",
-                            help="Every 2 weeks (26/year), counted as 26/12 per month")
-            st.selectbox("Rebalancing", ["annual", "monthly", "none"], key="rebalance",
-                         help="How often holdings are reset to your target weights.")
+            st.number_input(
+                "Monthly contribution", 0.0, step=100.0, key="monthly"
+            )
+            st.number_input(
+                "Biweekly contribution",
+                0.0,
+                step=50.0,
+                key="biweekly",
+                help="Every 2 weeks (26/year), counted as 26/12 per month",
+            )
+            st.selectbox(
+                "Rebalancing",
+                ["annual", "monthly", "none"],
+                key="rebalance",
+                help="How often holdings are reset to your target weights.",
+            )
         with col3:
             st.subheader("4. When")
             start = None
             if backtest:
-                st.selectbox("Quick scenario", list(SCENARIOS), key="scenario",
-                             help="Overrides the year/month below when not Custom.")
+                st.selectbox(
+                    "Quick scenario",
+                    list(SCENARIOS),
+                    key="scenario",
+                    help="Overrides the year/month below when not Custom.",
+                )
                 c1, c2 = st.columns(2)
                 c1.number_input("Start year", 1950, today.year, key="start_year")
                 c2.selectbox("Start month", range(1, 13), key="start_month")
             else:
                 st.slider("Years of history to sample", 3, 30, key="history")
                 st.select_slider("Simulations", [1000, 5000, 10000], key="sims")
-        st.form_submit_button("Run", type="primary", on_click=on_run, width="stretch")
+        st.form_submit_button(
+            "Run", type="primary", on_click=on_run, width="stretch"
+        )
 
 ss = st.session_state
 if backtest:
@@ -214,10 +343,32 @@ if backtest:
 
 
 @st.cache_data(show_spinner=False)
-def compute(assets, months, start, amount, monthly, biweekly, rebalance, history, sims,
-            base_currency, suffix):
-    return f.run(dict(assets), months, start, amount, monthly, rebalance, history, sims,
-                 biweekly=biweekly, base_currency=base_currency, market_suffix=suffix)
+def compute(
+    assets,
+    months,
+    start,
+    amount,
+    monthly,
+    biweekly,
+    rebalance,
+    history,
+    sims,
+    base_currency,
+    suffix,
+):
+    return f.run(
+        dict(assets),
+        months,
+        start,
+        amount,
+        monthly,
+        rebalance,
+        history,
+        sims,
+        biweekly=biweekly,
+        base_currency=base_currency,
+        market_suffix=suffix,
+    )
 
 
 def fail(message):
@@ -226,11 +377,17 @@ def fail(message):
 
 
 def write_params(assets, start):
-    q = {"tickers": ",".join(f"{t}:{w:g}" for t, w in assets),
-         "mode": "backtest" if start else "forecast", "dur": ss["duration"],
-         "amount": f"{ss['amount']:g}", "monthly": f"{ss['monthly']:g}",
-         "biweekly": f"{ss['biweekly']:g}", "reb": ss["rebalance"], "mkt": ss["market"],
-         "cur": ss["currency"]}
+    q = {
+        "tickers": ",".join(f"{t}:{w:g}" for t, w in assets),
+        "mode": "backtest" if start else "forecast",
+        "dur": ss["duration"],
+        "amount": f"{ss['amount']:g}",
+        "monthly": f"{ss['monthly']:g}",
+        "biweekly": f"{ss['biweekly']:g}",
+        "reb": ss["rebalance"],
+        "mkt": ss["market"],
+        "cur": ss["currency"],
+    }
     if start:
         q["start"] = f"{start[0]}-{start[1]:02d}"
     else:
@@ -242,13 +399,27 @@ def write_params(assets, start):
 if clicked:
     try:
         months = f.parse_duration(ss["duration"])
-        assets = tuple((str(t).strip().upper(), float(w)) for t, w in
-                       zip(table["Ticker"], table["Weight %"].fillna(0)))
+        assets = tuple(
+            (str(t).strip().upper(), float(w))
+            for t, w in zip(table["Ticker"], table["Weight %"].fillna(0))
+            if str(t).strip()
+        )
+        if not assets:
+            raise f.DataError("Add at least one valid ticker before running.")
         with st.spinner("Fetching data and calculating..."):
-            res = compute(assets, months, start, ss["amount"], ss["monthly"], ss["biweekly"],
-                          ss["rebalance"], ss["history"], ss["sims"],
-                          None if ss["currency"] == CURRENCIES[0] else ss["currency"],
-                          MARKETS[ss["market"]])
+            res = compute(
+                assets,
+                months,
+                start,
+                ss["amount"],
+                ss["monthly"],
+                ss["biweekly"],
+                ss["rebalance"],
+                ss["history"],
+                ss["sims"],
+                None if ss["currency"] == CURRENCIES[0] else ss["currency"],
+                MARKETS[ss["market"]],
+            )
         ss.update(res=res, months=months, err=None)
         write_params(assets, start)
     except f.DataError as e:
@@ -262,9 +433,15 @@ if ss.get("err"):
 
 res = ss.get("res")
 if res is None:
-    st.info("Build your portfolio above and tap **Run** to see how it would have performed "
-            "(Backtest) or could perform (Forecast).", icon="👆")
-    st.button("Try an example: 60/40 through the 2000s lost decade", on_click=load_example)
+    st.info(
+        "Build your portfolio above and tap **Run** to see how it would have performed "
+        "(Backtest) or could perform (Forecast).",
+        icon="👆",
+    )
+    st.button(
+        "Try an example: 60/40 through the 2000s lost decade",
+        on_click=load_example,
+    )
     st.stop()
 
 # ---------------------------------------------------------------- results
@@ -273,40 +450,114 @@ s = res.summary
 cur = res.currency
 sym = SYMBOLS.get(cur, f"{cur} " if cur else "")
 is_bt = res.mode == "backtest"
+unit_label = cur or "local currency"
 
 
 def money(v):
     return f"{sym}{v:,.0f}"
 
 
-def make_chart():
+def make_value_chart():
     t = res.timeline.reset_index(names="Date")
     main = "Portfolio" if is_bt else "Median"
-    long = t.melt("Date", [main, "Invested"], var_name="Series", value_name="Value")
-    domain = [main, "Invested"]
-    lines = alt.Chart(long).mark_line(strokeWidth=2.5).encode(
-        x=alt.X("Date:T", title=None),
-        y=alt.Y("Value:Q", title=f"Value ({cur or 'local currency'})", axis=alt.Axis(format="~s")),
-        color=alt.Color("Series:N", scale=alt.Scale(domain=domain, range=[BLUE, AMBER]),
-                        legend=alt.Legend(orient="bottom", title=None)),
-        strokeDash=alt.StrokeDash("Series:N", legend=None,
-                                  scale=alt.Scale(domain=domain, range=[[1, 0], [5, 4]])),
-        tooltip=[alt.Tooltip("Date:T"), "Series:N", alt.Tooltip("Value:Q", format=",.0f")],
+    available_series = [col for col in (main, "Invested") if col in t.columns]
+    long = t.melt("Date", available_series, var_name="Series", value_name="Value")
+    colors = [BLUE if col == main else AMBER for col in available_series]
+    dashes = [[1, 0] if col == main else [5, 4] for col in available_series]
+
+    hover = alt.selection_point(
+        fields=["Date"], nearest=True, on="pointermove", empty=False, clear="pointerleave"
     )
-    if is_bt:
-        return lines.properties(height=320)
-    band = alt.Chart(t.rename(columns={"Pessimistic (P10)": "p10", "Optimistic (P90)": "p90"})
-                     ).mark_area(opacity=0.18, color=BLUE).encode(
-        x="Date:T", y="p10:Q", y2="p90:Q")
-    return (band + lines).properties(height=320)
+    rule = (
+        alt.Chart(t)
+        .mark_rule(color="#94A3B8", strokeWidth=1)
+        .encode(x="Date:T")
+        .transform_filter(hover)
+    )
+    lines = (
+        alt.Chart(long)
+        .mark_line(strokeWidth=2.5)
+        .encode(
+            x=alt.X("Date:T", title=None, axis=alt.Axis(format="%b %Y")),
+            y=alt.Y(
+                "Value:Q",
+                title=f"Value ({unit_label})",
+                axis=alt.Axis(format="~s"),
+            ),
+            color=alt.Color(
+                "Series:N",
+                scale=alt.Scale(domain=available_series, range=colors),
+                legend=alt.Legend(orient="bottom", title=None),
+            ),
+            strokeDash=alt.StrokeDash(
+                "Series:N",
+                legend=None,
+                scale=alt.Scale(domain=available_series, range=dashes),
+            ),
+            tooltip=[
+                alt.Tooltip("Date:T", title="Date", format="%b %d, %Y"),
+                alt.Tooltip("Series:N", title="Series"),
+                alt.Tooltip("Value:Q", title=f"Value ({unit_label})", format=",.0f"),
+            ],
+        )
+    )
+    layers = [lines, rule]
+    if (
+        not is_bt
+        and "Pessimistic (P10)" in t.columns
+        and "Optimistic (P90)" in t.columns
+    ):
+        band_df = t.rename(
+            columns={"Pessimistic (P10)": "p10", "Optimistic (P90)": "p90"}
+        )
+        band = (
+            alt.Chart(band_df)
+            .mark_area(opacity=0.18, color=BLUE)
+            .encode(
+                x="Date:T",
+                y="p10:Q",
+                y2="p90:Q",
+                tooltip=[
+                    alt.Tooltip("Date:T", title="Date", format="%b %d, %Y"),
+                    alt.Tooltip("p90:Q", title="Optimistic (P90)", format=",.0f"),
+                    alt.Tooltip("p10:Q", title="Pessimistic (P10)", format=",.0f"),
+                ],
+            )
+        )
+        layers.insert(0, band)
+    return alt.layer(*layers).properties(height=330)
+
+
+def make_drawdown_chart():
+    t = res.timeline.reset_index(names="Date")
+    if "Portfolio" not in t.columns or t["Portfolio"].empty:
+        return None
+    dd = (t["Portfolio"] / t["Portfolio"].cummax() - 1.0) * 100.0
+    df = pd.DataFrame({"Date": t["Date"], "Drawdown %": dd})
+    return (
+        alt.Chart(df)
+        .mark_area(opacity=0.28, color=CORAL, line={"color": CORAL, "strokeWidth": 1.8})
+        .encode(
+            x=alt.X("Date:T", title=None, axis=alt.Axis(format="%b %Y")),
+            y=alt.Y("Drawdown %:Q", title="Drawdown (%)", axis=alt.Axis(format=".0f")),
+            tooltip=[
+                alt.Tooltip("Date:T", title="Date", format="%b %d, %Y"),
+                alt.Tooltip("Drawdown %:Q", title="Drawdown %", format="+.1f"),
+            ],
+        )
+        .properties(height=210)
+    )
 
 
 tab_overview, tab_holdings, tab_notes = st.tabs(
-    ["Overview", "Holdings", f"Data notes ({len(res.notes)})"])
+    ["Overview", "Holdings", f"Data notes ({len(res.notes)})"]
+)
 
 with tab_overview:
-    st.subheader(f"{'Backtest' if is_bt else 'Forecast'}: {res.period} "
-                 f"({months // 12}y {months % 12}m)")
+    st.subheader(
+        f"{'Backtest' if is_bt else 'Forecast'}: {res.period} "
+        f"({months // 12}y {months % 12}m)"
+    )
     with st.container(key="kpis"):
         cols = st.columns(4 if is_bt else 5)
 
@@ -315,42 +566,106 @@ with tab_overview:
                 st.metric(label, value, delta, help=help)
 
         kpi(cols[0], "Invested", money(s["invested"]))
-        kpi(cols[1], "Final value" if is_bt else "Median final value", money(s["median"]),
-            f"{s['gain_pct']:+,.1f}%")
-        kpi(cols[2], "Annualized return", f"{s['ann_pct']:,.1f}%",
-            help="Money-weighted, so contributions are accounted for.")
-        kpi(cols[3], "Max drawdown", f"{s['max_dd_pct']:,.1f}%",
-            help=s.get("max_dd_period") and f"Peak to trough: {s['max_dd_period']}")
+        kpi(
+            cols[1],
+            "Final value" if is_bt else "Median final value",
+            money(s["median"]),
+            f"{s['gain_pct']:+,.1f}%",
+        )
+        kpi(
+            cols[2],
+            "Annualized return",
+            f"{s['ann_pct']:,.1f}%",
+            help="Money-weighted, so contributions are accounted for.",
+        )
+        kpi(
+            cols[3],
+            "Max drawdown",
+            f"{s['max_dd_pct']:,.1f}%",
+            help=s.get("max_dd_period") and f"Peak to trough: {s['max_dd_period']}",
+        )
         if not is_bt:
             kpi(cols[4], "Chance of loss", f"{s['prob_loss']:.1%}")
-    if s.get("max_dd_period"):
-        st.caption(f"Worst drop: {s['max_dd_period']}")
-    if not is_bt:
-        st.caption(f"Likely range: {money(s['p10'])} (pessimistic, P10) to "
-                   f"{money(s['p90'])} (optimistic, P90). The shaded band on the chart shows it.")
 
-    st.altair_chart(make_chart(), width="stretch")
-    st.caption(f"{money(s['invested'])} invested {'grew to' if is_bt else 'is projected to reach a median of'} "
-               f"{money(s['median'])} ({s['gain_pct']:+.1f}%, {s['ann_pct']:.1f}% a year).")
-    st.download_button("Download timeline (CSV)", res.timeline.to_csv().encode(),
-                       "timeline.csv", "text/csv")
-    st.caption("The page URL now holds this scenario: copy it to share these exact settings.")
+    net_gain = s["median"] - s["invested"]
+    added_cash = max(0.0, s["invested"] - float(ss["amount"]))
+    breakdown_parts = [
+        f"**{'Net gain' if is_bt else 'Median net gain'}:** {net_gain:+,.0f} {cur or ''}".strip(),
+        f"**Starting cash:** {money(float(ss['amount']))}",
+    ]
+    if added_cash > 0:
+        breakdown_parts.append(f"**Recurring additions:** {money(added_cash)}")
+    if s.get("max_dd_period"):
+        breakdown_parts.append(f"**Worst drop:** {s['max_dd_period']}")
+    st.markdown(
+        f'<div class="summary-strip">{" &nbsp;•&nbsp; ".join(breakdown_parts)}</div>',
+        unsafe_allow_html=True,
+    )
+
+    if not is_bt:
+        st.caption(
+            f"Likely range: {money(s['p10'])} (pessimistic, P10) to "
+            f"{money(s['p90'])} (optimistic, P90). The shaded band on the chart shows it."
+        )
+
+    dd_chart = make_drawdown_chart() if is_bt else None
+    if dd_chart is not None:
+        view_pick = st.segmented_control(
+            "Chart view",
+            ["Value", "Drawdown %"],
+            default="Value",
+            key="chart_view",
+        )
+    else:
+        view_pick = "Value"
+
+    if view_pick == "Drawdown %" and dd_chart is not None:
+        st.altair_chart(dd_chart, width="stretch")
+    else:
+        st.altair_chart(make_value_chart(), width="stretch")
+
+    st.caption(
+        f"{money(s['invested'])} invested "
+        f"{'grew to' if is_bt else 'is projected to reach a median of'} "
+        f"{money(s['median'])} ({s['gain_pct']:+.1f}%, {s['ann_pct']:.1f}% a year)."
+    )
+    st.download_button(
+        "Download timeline (CSV)",
+        res.timeline.to_csv().encode(),
+        "timeline.csv",
+        "text/csv",
+    )
+    st.caption(
+        "The page URL now holds this scenario: copy it to share these exact settings."
+    )
 
 with tab_holdings:
-    cfg = {"Weight %": st.column_config.ProgressColumn("Weight %", min_value=0, max_value=100,
-                                                       format="%.0f"),
-           "Gain %": st.column_config.NumberColumn(format="%.1f"),
-           "Ann. return %": st.column_config.NumberColumn(format="%.1f"),
-           "Max drawdown %": st.column_config.NumberColumn(format="%.1f")}
-    money_cols = [c for c in ("Final value", "Pessimistic (P10)", "Optimistic (P90)")
-                  if c in res.assets]
+    cfg = {
+        "Weight %": st.column_config.ProgressColumn(
+            "Weight %", min_value=0, max_value=100, format="%.0f"
+        ),
+        "Gain %": st.column_config.NumberColumn(format="%.1f"),
+        "Ann. return %": st.column_config.NumberColumn(format="%.1f"),
+        "Max drawdown %": st.column_config.NumberColumn(format="%.1f"),
+    }
+    money_cols = [
+        c
+        for c in ("Final value", "Pessimistic (P10)", "Optimistic (P90)")
+        if c in res.assets
+    ]
     table_df = res.assets.copy()
     for c in money_cols:
         table_df[c] = table_df[c].round(0)
-        cfg[c] = st.column_config.NumberColumn(f"{c} ({cur})" if cur else c, format="localized")
+        cfg[c] = st.column_config.NumberColumn(
+            f"{c} ({cur})" if cur else c, format="localized"
+        )
     st.dataframe(table_df, hide_index=True, width="stretch", column_config=cfg)
-    st.download_button("Download holdings (CSV)", res.assets.to_csv(index=False).encode(),
-                       "holdings.csv", "text/csv")
+    st.download_button(
+        "Download holdings (CSV)",
+        res.assets.to_csv(index=False).encode(),
+        "holdings.csv",
+        "text/csv",
+    )
 
 with tab_notes:
     if res.notes:
@@ -358,5 +673,7 @@ with tab_notes:
             st.markdown(f"- {n}")
     else:
         st.write("No proxy or currency adjustments were needed.")
-    st.caption("Backtests replay real history; forecasts bootstrap past returns. "
-               "Not financial advice and no guarantee of future results.")
+    st.caption(
+        "Backtests replay real history; forecasts bootstrap past returns. "
+        "Not financial advice and no guarantee of future results."
+    )
