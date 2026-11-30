@@ -14,11 +14,67 @@ st.set_page_config(
 
 st.markdown(
     """<style>
-    .block-container {padding-top: 2rem; max-width: 1200px;}
-    h1 {font-size: clamp(1.5rem, 5vw, 2.4rem) !important; line-height: 1.2;}
+    .block-container {padding-top: 4rem; max-width: 1200px;}
+    .hero {
+        background: linear-gradient(120deg, #1E3A8A 0%, #2563EB 45%, #7C3AED 100%);
+        color: #fff;
+        padding: 1.6rem 1.8rem;
+        border-radius: 1.1rem;
+        margin-bottom: 1.1rem;
+        box-shadow: 0 10px 30px rgba(37, 99, 235, 0.28);
+    }
+    .hero h1 {
+        color: #fff !important; margin: 0.5rem 0 0.4rem 0; padding: 0;
+        font-size: clamp(1.4rem, 4.5vw, 2.2rem) !important; line-height: 1.2;
+    }
+    .hero p {color: rgba(255,255,255,0.88); margin: 0; font-size: 1rem; max-width: 46rem;}
+    .hero-badge {
+        display: inline-block; font-size: 0.78rem; font-weight: 600; letter-spacing: 0.03em;
+        padding: 0.25rem 0.7rem; border-radius: 999px;
+        background: rgba(255,255,255,0.18); border: 1px solid rgba(255,255,255,0.3);
+    }
+    h2, h3 {letter-spacing: -0.01em;}
+    [data-testid="stExpander"] {
+        border-radius: 1rem; border: 1px solid rgba(37, 99, 235, 0.25);
+        box-shadow: 0 4px 18px rgba(15, 23, 42, 0.07);
+    }
+    [data-testid="stExpander"] summary {font-weight: 600;}
+    button[kind="primaryFormSubmit"], button[kind="primary"] {
+        background: linear-gradient(120deg, #2563EB, #7C3AED) !important;
+        border: 0 !important; color: #fff !important; font-weight: 600;
+        border-radius: 0.8rem; box-shadow: 0 6px 16px rgba(37, 99, 235, 0.35);
+        transition: transform .12s ease, box-shadow .12s ease;
+    }
+    button[kind="primaryFormSubmit"]:hover, button[kind="primary"]:hover {
+        transform: translateY(-1px); box-shadow: 0 10px 22px rgba(37, 99, 235, 0.45);
+    }
+    [role="tablist"] {gap: 0.35rem;}
+    [role="tab"] {
+        border-radius: 0.7rem 0.7rem 0 0; padding: 0 1rem; font-weight: 600;
+    }
+    [role="tab"][aria-selected="true"] {background: rgba(37, 99, 235, 0.10);}
+    [class*="st-key-kpi_"] {
+        border-radius: 1rem !important; border: 1px solid rgba(128, 128, 128, 0.2) !important;
+        border-top: 4px solid #2563EB !important;
+        background: linear-gradient(180deg, rgba(37,99,235,0.08), rgba(37,99,235,0) 70%);
+        box-shadow: 0 6px 18px rgba(15, 23, 42, 0.08);
+    }
+    .st-key-kpi_1 {border-top-color: #10B981 !important;
+        background: linear-gradient(180deg, rgba(16,185,129,0.10), rgba(16,185,129,0) 70%);}
+    .st-key-kpi_2 {border-top-color: #7C3AED !important;
+        background: linear-gradient(180deg, rgba(124,58,237,0.10), rgba(124,58,237,0) 70%);}
+    .st-key-kpi_3 {border-top-color: #F43F5E !important;
+        background: linear-gradient(180deg, rgba(244,63,94,0.10), rgba(244,63,94,0) 70%);}
+    .st-key-kpi_4 {border-top-color: #F59E0B !important;
+        background: linear-gradient(180deg, rgba(245,158,11,0.11), rgba(245,158,11,0) 70%);}
+    [data-testid="stAltairChart"], [data-testid="stVegaLiteChart"] {
+        padding: 0.6rem; border-radius: 1rem;
+        border: 1px solid rgba(128, 128, 128, 0.2);
+        box-shadow: 0 6px 18px rgba(15, 23, 42, 0.06);
+    }
     button, [role="tab"] {min-height: 44px;}            /* comfortable touch targets */
     [data-testid="stMetricValue"] {
-        font-size: 1.7rem;
+        font-size: 1.7rem; font-weight: 700;
         font-variant-numeric: tabular-nums;
     }
     [data-testid="stMetricValue"] > div {
@@ -27,15 +83,17 @@ st.markdown(
         white-space: normal;
     }
     .summary-strip {
-        padding: 0.7rem 1rem;
-        border-radius: 0.65rem;
-        border: 1px solid rgba(128, 128, 128, 0.22);
-        background: rgba(128, 128, 128, 0.06);
+        padding: 0.8rem 1.1rem;
+        border-radius: 0.8rem;
+        border: 1px solid rgba(37, 99, 235, 0.25);
+        border-left: 5px solid #2563EB;
+        background: linear-gradient(90deg, rgba(37,99,235,0.10), rgba(124,58,237,0.05));
         font-size: 0.92rem;
-        line-height: 1.45;
-        margin: 0.5rem 0 0.9rem 0;
+        line-height: 1.5;
+        margin: 0.7rem 0 0.9rem 0;
     }
     @media (max-width: 640px) {
+        .hero {padding: 1.1rem 1.1rem;}
         [data-testid="stMetricValue"] {font-size: 1.35rem;}
         /* keep KPI cards two-up on phones instead of one tall stack */
         .st-key-kpis [data-testid="stColumn"] {
@@ -210,9 +268,14 @@ clicked = st.session_state.pop("run_clicked", False)
 force_open = st.session_state.pop("force_open", False)
 expanded = force_open or not clicked
 
-st.title("Stock, ETF & Mutual Fund Portfolio Forecaster")
-st.caption(
-    "Backtest or forecast portfolios of stocks, ETFs and mutual funds from most world markets."
+st.markdown(
+    """<div class="hero">
+    <div class="hero-badge">📈 Backtest &amp; Monte&nbsp;Carlo forecast</div>
+    <h1>Stock, ETF &amp; Mutual Fund Portfolio Forecaster</h1>
+    <p>Test your portfolio through the dot-com bust, 2008 or COVID, or simulate thousands of
+    possible futures. Works with most world markets.</p>
+    </div>""",
+    unsafe_allow_html=True,
 )
 
 # --------------------------------------------------------------- settings
@@ -553,7 +616,7 @@ with tab_overview:
         cols = st.columns(4 if is_bt else 5)
 
         def kpi(col, label, value, delta=None, help=None):
-            with col.container(border=True):
+            with col.container(border=True, key=f"kpi_{cols.index(col)}"):
                 st.metric(label, value, delta, help=help)
 
         kpi(cols[0], "Invested", money(s["invested"]))
