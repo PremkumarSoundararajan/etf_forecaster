@@ -313,7 +313,8 @@ st.markdown(
 # on_click callbacks run before the script body, so the panel collapses in the same
 # pass as Run, keeping results in view on phones.
 with st.expander(
-    "⚙️ Settings" if expanded else "⚙️ Settings (tap to edit)", expanded=expanded
+    "📝 Portfolio & investment details" if expanded else "📝 Portfolio & investment details (tap to edit)",
+    expanded=expanded,
 ):
     mode = st.segmented_control(
         "Mode",
