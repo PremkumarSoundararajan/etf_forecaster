@@ -36,6 +36,10 @@ Opens at http://localhost:8501. Edit the ticker/weight table (weights must total
 type a duration (`10 years`, `18 months`, `5 years 6 months`, `2y6m`), optionally pick a
 historical start year/month or a quick scenario (dot-com, GFC, COVID, 2022), and click Run.
 
+UI features: Backtest/Forecast switch, starter portfolios, "Scale to 100%", quick
+duration picks, results tabs (Overview, Holdings, Data notes), CSV downloads, and
+shareable URLs (the address bar updates after each run, so copying it reproduces the scenario).
+
 ## Command line
 
 ```
