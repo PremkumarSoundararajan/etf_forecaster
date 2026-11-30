@@ -459,7 +459,13 @@ with st.expander(
         )
     with col2:
         st.subheader("3. Money")
-        st.number_input("Initial investment", 1.0, step=1000.0, key="amount")
+        st.number_input(
+            "Initial investment",
+            1.0,
+            step=1000.0,
+            key="amount",
+            help="Amount invested on day one.",
+        )
         with st.container(key="money_row"):
             c_amt, c_freq = st.columns([3, 2], vertical_alignment="bottom")
             c_amt.number_input("Add regularly", 0.0, step=100.0, key="contrib")

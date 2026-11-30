@@ -43,6 +43,13 @@ PROXIES: dict[str, list[str]] = {
     "VXUS": ["VGTSX"],
     "BND": ["VBMFX"],
     "AGG": ["VBMFX"],
+    # Money-market funds hold a flat $1 price on Yahoo (income isn't in the price), so
+    # T-bill / short-Treasury funds stand in as the cash-like history.
+    "SPAXX": ["BIL", "VFISX"],
+    "FDRXX": ["BIL", "VFISX"],
+    "SPRXX": ["BIL", "VFISX"],
+    "VMFXX": ["BIL", "VFISX"],
+    "SWVXX": ["BIL", "VFISX"],
 }
 
 
