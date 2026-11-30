@@ -465,15 +465,6 @@ def make_value_chart():
     colors = [BLUE if col == main else AMBER for col in available_series]
     dashes = [[1, 0] if col == main else [5, 4] for col in available_series]
 
-    hover = alt.selection_point(
-        fields=["Date"], nearest=True, on="pointermove", empty=False, clear="pointerleave"
-    )
-    rule = (
-        alt.Chart(t)
-        .mark_rule(color="#94A3B8", strokeWidth=1)
-        .encode(x="Date:T")
-        .transform_filter(hover)
-    )
     lines = (
         alt.Chart(long)
         .mark_line(strokeWidth=2.5)
@@ -501,7 +492,7 @@ def make_value_chart():
             ],
         )
     )
-    layers = [lines, rule]
+    layers = [lines]
     if (
         not is_bt
         and "Pessimistic (P10)" in t.columns
@@ -590,13 +581,13 @@ with tab_overview:
     net_gain = s["median"] - s["invested"]
     added_cash = max(0.0, s["invested"] - float(ss["amount"]))
     breakdown_parts = [
-        f"**{'Net gain' if is_bt else 'Median net gain'}:** {net_gain:+,.0f} {cur or ''}".strip(),
-        f"**Starting cash:** {money(float(ss['amount']))}",
+        f"<b>{'Net gain' if is_bt else 'Median net gain'}:</b> {net_gain:+,.0f} {cur or ''}".strip(),
+        f"<b>Starting cash:</b> {money(float(ss['amount']))}",
     ]
     if added_cash > 0:
-        breakdown_parts.append(f"**Recurring additions:** {money(added_cash)}")
+        breakdown_parts.append(f"<b>Recurring additions:</b> {money(added_cash)}")
     if s.get("max_dd_period"):
-        breakdown_parts.append(f"**Worst drop:** {s['max_dd_period']}")
+        breakdown_parts.append(f"<b>Worst drop:</b> {s['max_dd_period']}")
     st.markdown(
         f'<div class="summary-strip">{" &nbsp;•&nbsp; ".join(breakdown_parts)}</div>',
         unsafe_allow_html=True,
@@ -613,7 +604,6 @@ with tab_overview:
         view_pick = st.segmented_control(
             "Chart view",
             ["Value", "Drawdown %"],
-            default="Value",
             key="chart_view",
         )
     else:
