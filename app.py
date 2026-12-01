@@ -4,6 +4,7 @@ import altair as alt
 import pandas as pd
 import streamlit as st
 
+import html
 import importlib
 
 import forecaster as f
@@ -344,7 +345,11 @@ for _k in (
         st.session_state[_k] = st.session_state[_k]
 clicked = st.session_state.pop("run_clicked", False)
 force_open = st.session_state.pop("force_open", False)
-expanded = force_open or not clicked
+if force_open:
+    st.session_state["panel_open"] = True
+elif clicked:
+    st.session_state["panel_open"] = False
+expanded = st.session_state.get("panel_open", True)
 
 st.markdown(
     """<div class="hero">
@@ -587,7 +592,7 @@ def compute(
 
 
 def fail(message):
-    st.session_state.update(err=message, force_open=True)
+    st.session_state.update(err=message, force_open=True, panel_open=True)
     st.rerun()
 
 
@@ -715,8 +720,6 @@ if res is None:
     st.stop()
 
 # ---------------------------------------------------------------- results
-if not expanded:
-    st.button("✏️ Edit inputs or date range", on_click=reopen, key="edit_btn")
 months = ss["months"]
 s = res.summary
 cur = res.currency
@@ -729,6 +732,43 @@ tl_cols = list(res.timeline.columns)
 
 def money(v):
     return f"{sym}{v:,.0f}"
+
+
+if not expanded:
+    def _gist():
+        n = int(ss.get("n_pf") or 2) if compare else 1
+        pfs = []
+        for i in range(n):
+            t = ss.get(k("pf_latest", i), ss.get(k("pf", i)))
+            if t is None or t.empty:
+                continue
+            txt = ", ".join(
+                f"{html.escape(str(r['Ticker']).upper())} {r['Weight %']:g}%"
+                for _, r in t.iterrows()
+            )
+            pfs.append(f"{PF_NAMES[i]}: {txt}" if n > 1 else txt)
+        money_txt = f"{money(float(ss['amount']))} start"
+        if float(ss["contrib"]) > 0:
+            money_txt += f" + {money(float(ss['contrib']))} {str(ss['freq']).lower()}"
+        if mode == "Backtest":
+            when = ss["scenario"] if SCENARIOS.get(ss["scenario"]) else (
+                f"from {int(ss['start_month']):02d}/{int(ss['start_year'])}"
+            )
+        elif mode == ROLLING:
+            when = "every start date"
+        elif ss.get("fc_method") == ASSUMED:
+            lo, hi = ss["ret_range"]
+            when = f"assumed {lo:g}–{hi:g}%/yr"
+        else:
+            when = "from today"
+        chips = [f"<b>{mode}</b>", " | ".join(pfs), f"{ss['duration']}", money_txt, when]
+        return " &nbsp;•&nbsp; ".join(c for c in chips if c)
+
+    st.markdown(
+        f'<div class="summary-strip"><b>Your choices:</b> {_gist()}</div>',
+        unsafe_allow_html=True,
+    )
+    st.button("✏️ Edit inputs or date range", on_click=reopen, key="edit_btn")
 
 
 def make_value_chart():
@@ -913,6 +953,7 @@ def render_compare(cmp_data):
 def render_rolling():
     s = res.summary
     win = res.timeline
+    dur_txt = f"{months // 12}-yr" if months % 12 == 0 else f"{months}-month"
     st.subheader(
         f"Historical windows: every {months // 12}y {months % 12}m period "
         f"({s['windows']} windows)"
@@ -957,30 +998,41 @@ def render_rolling():
         p = res.extra["paths"].reset_index(names="Month")
         long = p.melt("Month", var_name="Series", value_name="Value")
         order = ["Best", "Median", "Worst", "Invested"]
-        chart = (
-            alt.Chart(long)
-            .mark_line(strokeWidth=2.5)
-            .encode(
-                x=alt.X("Month:Q", title="Months invested"),
-                y=alt.Y("Value:Q", title=f"Value ({unit_label})", axis=alt.Axis(format="~s")),
-                color=alt.Color(
-                    "Series:N",
-                    scale=alt.Scale(domain=order, range=["#10B981", BLUE, CORAL, "#94A3B8"]),
-                    legend=alt.Legend(orient="bottom", title=None),
-                ),
-                strokeDash=alt.StrokeDash(
-                    "Series:N",
-                    legend=None,
-                    scale=alt.Scale(domain=order, range=[[1, 0], [1, 0], [1, 0], [5, 4]]),
-                ),
-                tooltip=[
-                    alt.Tooltip("Month:Q"),
-                    alt.Tooltip("Series:N"),
-                    alt.Tooltip("Value:Q", format=",.0f"),
-                ],
-            )
-            .properties(height=330)
+        ends = long[long["Month"] == long["Month"].max()].assign(
+            Label=lambda d: d["Value"].map(money)
         )
+        legend_names = {r.Series: f"{r.Series} {r.Label}" for r in ends.itertuples()}
+        long["Series"] = long["Series"].map(legend_names)
+        ends["Series"] = ends["Series"].map(legend_names)
+        order = [legend_names[o] for o in order]
+        base = alt.Chart(long).encode(
+            x=alt.X("Month:Q", title="Months invested"),
+            y=alt.Y("Value:Q", title=f"Value ({unit_label})", axis=alt.Axis(format="~s")),
+            color=alt.Color(
+                "Series:N",
+                scale=alt.Scale(domain=order, range=["#10B981", BLUE, CORAL, "#94A3B8"]),
+                legend=alt.Legend(orient="bottom", title=None),
+            ),
+        )
+        lines = base.mark_line(strokeWidth=2.5).encode(
+            strokeDash=alt.StrokeDash(
+                "Series:N",
+                legend=None,
+                scale=alt.Scale(domain=order, range=[[1, 0], [1, 0], [1, 0], [5, 4]]),
+            ),
+            tooltip=[
+                alt.Tooltip("Month:Q"),
+                alt.Tooltip("Series:N"),
+                alt.Tooltip("Value:Q", format=",.0f"),
+            ],
+        )
+        dots = (
+            alt.Chart(ends)
+            .mark_point(filled=True, size=70)
+            .encode(x="Month:Q", y="Value:Q", color=alt.Color("Series:N", legend=None,
+                    scale=alt.Scale(domain=order, range=["#10B981", BLUE, CORAL, "#94A3B8"])))
+        )
+        chart = alt.layer(lines, dots).properties(height=330)
     elif view == "Distribution":
         df = win.reset_index(names="Start")
         chart = (
@@ -988,7 +1040,7 @@ def render_rolling():
             .mark_bar(color=BLUE, opacity=0.85)
             .encode(
                 x=alt.X("Gain %:Q", bin=alt.Bin(maxbins=30), title="Total gain over the window (%)"),
-                y=alt.Y("count():Q", title="Number of windows"),
+                y=alt.Y("count():Q", title=f"Number of {dur_txt} windows"),
                 tooltip=[alt.Tooltip("count():Q", title="Windows")],
             )
             .properties(height=330)
@@ -1021,7 +1073,12 @@ def render_rolling():
             "the red line, that start date lost money by the end of the period.",
             "Best / worst paths": "Value of the best, median and worst windows month by month, "
             "against the money you put in.",
-            "Distribution": "How many windows ended with each total gain.",
+            "Distribution": (
+                "How many windows ended with each total gain. Middle 80% of windows gained "
+                f"{win['Gain %'].quantile(0.1):,.0f}% to {win['Gain %'].quantile(0.9):,.0f}% "
+                f"(worst {win['Gain %'].min():,.0f}%, best {win['Gain %'].max():,.0f}%). "
+                "This is a spread of what history did, not a probability of future returns."
+            ),
         }[view]
     )
 
