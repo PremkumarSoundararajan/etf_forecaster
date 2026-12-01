@@ -46,6 +46,19 @@ st.markdown(
         box-shadow: 0 4px 18px rgba(15, 23, 42, 0.07);
     }
     [data-testid="stExpander"] summary {font-weight: 600;}
+    /* Collapsed panel: tinted and pulsing so the way back to the inputs is obvious. */
+    [data-testid="stExpander"]:has(details:not([open])) {
+        border: 2px solid #2563EB;
+        background: linear-gradient(90deg, #EFF6FF, #F5F3FF);
+        animation: edit-pulse 2.2s ease-in-out 4;
+    }
+    @keyframes edit-pulse {
+        0%, 100% {box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.45);}
+        50% {box-shadow: 0 0 0 9px rgba(37, 99, 235, 0);}
+    }
+    @media (prefers-reduced-motion: reduce) {
+        [data-testid="stExpander"]:has(details:not([open])) {animation: none;}
+    }
     button[kind="primaryFormSubmit"], button[kind="primary"] {
         background: linear-gradient(120deg, #2563EB, #7C3AED) !important;
         border: 0 !important; color: #fff !important; font-weight: 600;
@@ -168,6 +181,7 @@ STARTERS = {
 DURATIONS = {"1y": "1 year", "5y": "5 years", "10y": "10 years", "20y": "20 years"}
 BLUE, AMBER, CORAL = "#3B82F6", "#F59E0B", "#EF4444"  # colour-blind-safe palette
 HISTORY, ASSUMED = "Sample history", "My own return"
+ROLLING = "Historical windows"
 
 
 def pf_df(weights: dict) -> pd.DataFrame:
@@ -238,7 +252,7 @@ def init_state():
             if extra:
                 ss[k("pf", i)] = pf_df(extra)
                 ss["compare"], ss["n_pf"] = True, i + 1
-        ss["mode"] = "Forecast" if q.get("mode") == "forecast" else "Backtest"
+        ss["mode"] = {"forecast": "Forecast", "windows": ROLLING}.get(q.get("mode"), "Backtest")
         ss["duration"] = q.get("dur", ss["duration"])
         ss["amount"] = float(q.get("amount", ss["amount"]))
         monthly, biweekly = float(q.get("monthly", 0)), float(q.get("biweekly", 0))
@@ -309,6 +323,10 @@ def load_example():
         run_clicked=True,
     )
     st.session_state["pf_ver"] += 1
+
+
+def reopen():
+    st.session_state["force_open"] = True
 
 
 def contribs():
@@ -385,18 +403,22 @@ def portfolio_editor(i: int) -> pd.DataFrame:
 # on_click callbacks run before the script body, so the panel collapses in the same
 # pass as Run, keeping results in view on phones.
 with st.expander(
-    "📝 Portfolio & investment details" if expanded else "📝 Portfolio & investment details (tap to edit)",
+    "📝 Portfolio & investment details"
+    if expanded
+    else "✏️ Portfolio & investment details — tap to edit",
     expanded=expanded,
 ):
     mode = st.segmented_control(
         "Mode",
-        ["Backtest", "Forecast"],
+        ["Backtest", "Forecast", ROLLING],
         key="mode",
         required=True,
         help="Backtest replays real history from a start date you pick. "
-        "Forecast simulates the future from today.",
+        "Forecast simulates the future from today. Historical windows tries every "
+        "start date in history and shows the best, worst and average outcome.",
     )
     backtest = mode == "Backtest"
+    rolling = mode == ROLLING
 
     st.subheader("1. Portfolio")
     m1, m2, m3 = st.columns(3)
@@ -422,14 +444,14 @@ with st.expander(
         help="How often holdings are reset to your target weights.",
     )
     assumed_now = mode == "Forecast" and ss_get("fc_method") == ASSUMED
-    if not assumed_now:
+    if not (assumed_now or rolling):
         st.toggle(
             "Compare portfolios",
             key="compare",
             help="Test up to 3 portfolios side by side with the same duration, money "
             "and dates, e.g. VOO + BND vs VOO alone.",
         )
-    comparing = bool(st.session_state.get("compare")) and not assumed_now
+    comparing = bool(st.session_state.get("compare")) and not (assumed_now or rolling)
     tables = []
     if comparing:
         n_pf = st.segmented_control(
@@ -483,6 +505,11 @@ with st.expander(
             c1, c2 = st.columns(2)
             c1.number_input("Start year", 1950, today.year, key="start_year")
             c2.selectbox("Start month", range(1, 13), key="start_month")
+        elif rolling:
+            st.caption(
+                "No start date needed: every possible period of this length in "
+                "history is replayed, from the earliest data available to the latest month."
+            )
         else:
             method = st.segmented_control(
                 "Forecast method",
@@ -512,8 +539,22 @@ ss = st.session_state
 if backtest:
     preset = SCENARIOS.get(ss["scenario"])
     start = preset or (int(ss["start_year"]), int(ss["start_month"]))
-assumed = (not backtest) and ss.get("fc_method") == ASSUMED
-compare = bool(ss.get("compare")) and not assumed
+assumed = mode == "Forecast" and ss.get("fc_method") == ASSUMED
+compare = bool(ss.get("compare")) and mode != ROLLING and not assumed
+
+
+@st.cache_data(show_spinner=False)
+def compute_rolling(assets, months, amount, monthly, biweekly, rebalance, base_currency, suffix):
+    return f.run_rolling(
+        dict(assets),
+        months,
+        amount,
+        monthly,
+        rebalance,
+        biweekly=biweekly,
+        base_currency=base_currency,
+        market_suffix=suffix,
+    )
 
 
 @st.cache_data(show_spinner=False)
@@ -554,7 +595,7 @@ def write_params(all_assets, start):
     assets = all_assets[0]
     q = {
         "tickers": ",".join(f"{t}:{w:g}" for t, w in assets),
-        "mode": "backtest" if start else "forecast",
+        "mode": "backtest" if start else ("windows" if rolling else "forecast"),
         "dur": ss["duration"],
         "amount": f"{ss['amount']:g}",
         "monthly": f"{contribs()[0]:g}",
@@ -570,7 +611,7 @@ def write_params(all_assets, start):
     elif assumed:
         lo, hi = ss["ret_range"]
         q.update(method="assumed", ret=f"{lo:g}-to-{hi:g}")
-    else:
+    elif not rolling:
         q.update(history=str(ss.get("history", 10)), sims=str(ss.get("sims", 5000)))
     st.query_params.clear()
     st.query_params.update(q)
@@ -610,6 +651,17 @@ if clicked:
                         if ss["currency"] != CURRENCIES[0]
                         else ("USD" if MARKETS[ss["market"]] == "" else "")
                     ),
+                )
+                results = [res]
+            elif rolling:
+                res = compute_rolling(
+                    all_assets[0],
+                    months,
+                    ss["amount"],
+                    *contribs(),
+                    ss["rebalance"],
+                    None if ss["currency"] == CURRENCIES[0] else ss["currency"],
+                    MARKETS[ss["market"]],
                 )
                 results = [res]
             else:
@@ -663,6 +715,8 @@ if res is None:
     st.stop()
 
 # ---------------------------------------------------------------- results
+if not expanded:
+    st.button("✏️ Edit inputs or date range", on_click=reopen, key="edit_btn")
 months = ss["months"]
 s = res.summary
 cur = res.currency
@@ -854,6 +908,150 @@ def render_compare(cmp_data):
     st.altair_chart(chart, width="stretch")
     if not is_bt:
         st.caption("Lines show the median outcome of each portfolio's simulations.")
+
+
+def render_rolling():
+    s = res.summary
+    win = res.timeline
+    st.subheader(
+        f"Historical windows: every {months // 12}y {months % 12}m period "
+        f"({s['windows']} windows)"
+    )
+    with st.container(key="kpis"):
+        cols = st.columns(5)
+        cards = [
+            ("Worst window", s["worst"], s["worst_window"]),
+            ("Median window", s["median"], s["median_window"]),
+            ("Average", s["mean"], "Mean final value across all windows"),
+            ("Best window", s["best"], s["best_window"]),
+        ]
+        for i, (label, value, tip) in enumerate(cards):
+            with cols[i].container(border=True, key=f"kpi_{i}"):
+                st.metric(
+                    label, money(value), f"{(value / s['invested'] - 1) * 100:+,.1f}%", help=tip
+                )
+        with cols[4].container(border=True, key="kpi_4"):
+            st.metric(
+                "Chance of loss",
+                f"{s['prob_loss']:.1%}",
+                help="Share of windows that ended below the money you put in.",
+            )
+    parts = [
+        f"<b>Worst:</b> {s['worst_window']}",
+        f"<b>Best:</b> {s['best_window']}",
+        f"<b>Latest:</b> {s['latest_window']} → {money(s['latest'])}",
+        f"<b>Invested:</b> {money(s['invested'])}",
+    ]
+    st.markdown(
+        f'<div class="summary-strip">{" &nbsp;•&nbsp; ".join(parts)}</div>',
+        unsafe_allow_html=True,
+    )
+
+    view = st.segmented_control(
+        "Chart view",
+        ["By start date", "Best / worst paths", "Distribution"],
+        key="roll_view",
+        default="By start date",
+    ) or "By start date"
+    if view == "Best / worst paths":
+        p = res.extra["paths"].reset_index(names="Month")
+        long = p.melt("Month", var_name="Series", value_name="Value")
+        order = ["Best", "Median", "Worst", "Invested"]
+        chart = (
+            alt.Chart(long)
+            .mark_line(strokeWidth=2.5)
+            .encode(
+                x=alt.X("Month:Q", title="Months invested"),
+                y=alt.Y("Value:Q", title=f"Value ({unit_label})", axis=alt.Axis(format="~s")),
+                color=alt.Color(
+                    "Series:N",
+                    scale=alt.Scale(domain=order, range=["#10B981", BLUE, CORAL, "#94A3B8"]),
+                    legend=alt.Legend(orient="bottom", title=None),
+                ),
+                strokeDash=alt.StrokeDash(
+                    "Series:N",
+                    legend=None,
+                    scale=alt.Scale(domain=order, range=[[1, 0], [1, 0], [1, 0], [5, 4]]),
+                ),
+                tooltip=[
+                    alt.Tooltip("Month:Q"),
+                    alt.Tooltip("Series:N"),
+                    alt.Tooltip("Value:Q", format=",.0f"),
+                ],
+            )
+            .properties(height=330)
+        )
+    elif view == "Distribution":
+        df = win.reset_index(names="Start")
+        chart = (
+            alt.Chart(df)
+            .mark_bar(color=BLUE, opacity=0.85)
+            .encode(
+                x=alt.X("Gain %:Q", bin=alt.Bin(maxbins=30), title="Total gain over the window (%)"),
+                y=alt.Y("count():Q", title="Number of windows"),
+                tooltip=[alt.Tooltip("count():Q", title="Windows")],
+            )
+            .properties(height=330)
+        )
+    else:
+        df = win.reset_index(names="Start")
+        line = (
+            alt.Chart(df)
+            .mark_area(
+                opacity=0.25, color=BLUE, line={"color": BLUE, "strokeWidth": 2}
+            )
+            .encode(
+                x=alt.X("Start:T", title="Window start", axis=alt.Axis(format="%Y")),
+                y=alt.Y("Gain %:Q", title="Total gain over the window (%)"),
+                tooltip=[
+                    alt.Tooltip("Window:N"),
+                    alt.Tooltip("Gain %:Q", format="+.1f"),
+                    alt.Tooltip("Final value:Q", format=",.0f"),
+                ],
+            )
+        )
+        zero = alt.Chart(pd.DataFrame({"y": [0]})).mark_rule(
+            color=CORAL, strokeDash=[4, 4]
+        ).encode(y="y:Q")
+        chart = alt.layer(line, zero).properties(height=330)
+    st.altair_chart(chart, width="stretch")
+    st.caption(
+        "Each point is one possible start month. Where the area dips below the red line, "
+        "that start date lost money by the end of the period."
+    )
+
+
+if res.mode == "rolling":
+    tab_o, tab_w, tab_n = st.tabs(
+        ["Overview", "Cases & windows", f"Data notes ({len(res.notes)})"]
+    )
+    with tab_o:
+        render_rolling()
+    with tab_w:
+        st.dataframe(
+            res.assets,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "Final value": st.column_config.NumberColumn(
+                    f"Final value ({cur})" if cur else "Final value", format="localized"
+                ),
+                "Gain %": st.column_config.NumberColumn(format="%.1f"),
+                "Ann. return %": st.column_config.NumberColumn(format="%.1f"),
+                "Max drawdown %": st.column_config.NumberColumn(format="%.1f"),
+            },
+        )
+        st.download_button(
+            "Download all windows (CSV)",
+            res.timeline.to_csv().encode(),
+            "windows.csv",
+            "text/csv",
+        )
+    with tab_n:
+        for n in res.notes:
+            st.markdown(f"- {n}")
+        st.caption("Past performance does not guarantee future results.")
+    st.stop()
 
 
 if ss.get("cmp"):

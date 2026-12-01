@@ -158,3 +158,25 @@ def test_assumed_return_contributions_and_swapped_range():
     assert b.summary["invested"] == 1000 + 50 * 23
     with pytest.raises(f.DataError):
         f.run_assumed(0, 5, 8)
+
+
+def test_rolling_windows_match_backtest_and_order(fake_data):
+    res = f.run_rolling({"AAA": 60, "BBB": 40}, 24, 10000, 100)
+    assert res.mode == "rolling"
+    s = res.summary
+    assert s["worst"] <= s["median"] <= s["best"]
+    assert len(res.timeline) == s["windows"]
+    assert 0.0 <= s["prob_loss"] <= 1.0
+    first = res.timeline.index[0]
+    bt = f.run({"AAA": 60, "BBB": 40}, 24, start=(first.year, first.month), initial=10000, monthly=100)
+    assert res.timeline["Final value"].iloc[0] == pytest.approx(bt.summary["median"], rel=1e-9)
+    worst = res.assets.set_index("Case").loc["Worst"]
+    assert worst["Final value"] == pytest.approx(res.timeline["Final value"].min())
+    assert " – " in worst["Window"]
+
+
+def test_rolling_extends_young_etf_with_proxy_and_checks_length(fake_data):
+    res = f.run_rolling({"NEW": 100}, 12)
+    assert res.timeline.index[0] < pd.Timestamp("2009-01-01")
+    with pytest.raises(f.DataError, match="shorter"):
+        f.run_rolling({"AAA": 100}, 12 * 40)

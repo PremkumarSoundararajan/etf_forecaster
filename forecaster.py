@@ -122,10 +122,11 @@ def fetch_prices(symbol: str) -> pd.Series:
     return close.astype(float)
 
 
-def build_prices(ticker: str, need_start: pd.Timestamp, strict: bool):
+def build_prices(ticker: str, need_start: pd.Timestamp, strict: bool, extend: bool = False):
     """Prices for `ticker` reaching back to `need_start`, splicing a proxy if needed.
 
-    Returns (prices, notes). With strict=False, missing history is tolerated.
+    Returns (prices, notes). With strict=False, missing history is tolerated; `extend`
+    then splices the longest-running proxy even when none reaches `need_start`.
     """
     etf = fetch_prices(ticker)
     first = etf.index[0]
@@ -139,6 +140,11 @@ def build_prices(ticker: str, need_start: pd.Timestamp, strict: bool):
         except Exception:
             continue
     covering = [p for p in proxies if p[1].index[0] <= need_start]
+    if not covering and extend and proxies:
+        pool = [p for p in proxies if not p[0].startswith("^")] or proxies  # prefer total-return
+        covering = [min(pool, key=lambda p: p[1].index[0])]
+        if covering[0][1].index[0] >= first:
+            covering = []
     if not covering:
         if strict:
             hint = "" if not proxies else (
@@ -160,7 +166,7 @@ def build_prices(ticker: str, need_start: pd.Timestamp, strict: bool):
     return spliced, [note]
 
 
-def _load_all(tickers, need, strict, base):
+def _load_all(tickers, need, strict, base, extend=False):
     """Prices per ticker (proxy-spliced and currency-converted), notes, common currency."""
     curs = {t: currency_of(t) for t in tickers}
     known = {c for c in curs.values() if c}
@@ -171,7 +177,7 @@ def _load_all(tickers, need, strict, base):
     target = base or (next(iter(known)) if known else "")
     series, notes = {}, []
     for t in tickers:
-        s, n = build_prices(t, need, strict)
+        s, n = build_prices(t, need, strict, extend)
         notes += n
         c = curs[t]
         if base and c and c != base:
@@ -235,15 +241,21 @@ def evaluate(R: np.ndarray, w: np.ndarray, initial: float, monthly: float,
     return vals
 
 
-def _stats(vals: np.ndarray, initial: float, monthly: float, dates=None) -> dict:
-    """`dates` (start + each month-end, length n+1) enables drawdown dates for a single path."""
+def _drawdowns(vals: np.ndarray, initial: float, monthly: float):
+    """Growth index (with a leading 1) and drawdown path per row of `vals`."""
     S, n = vals.shape
     contrib = np.full(n, float(monthly))
     contrib[0] = initial
     prev = np.concatenate([np.zeros((S, 1)), vals[:, :-1]], axis=1)
     idx = np.cumprod(vals / (prev + contrib), axis=1)  # time-weighted growth index
     full = np.concatenate([np.ones((S, 1)), idx], axis=1)
-    ddfull = full / np.maximum.accumulate(full, axis=1) - 1
+    return full, full / np.maximum.accumulate(full, axis=1) - 1
+
+
+def _stats(vals: np.ndarray, initial: float, monthly: float, dates=None) -> dict:
+    """`dates` (start + each month-end, length n+1) enables drawdown dates for a single path."""
+    S, n = vals.shape
+    full, ddfull = _drawdowns(vals, initial, monthly)
     dd = ddfull.min(axis=1)
     dd_period = None
     if dates is not None and S == 1:
@@ -276,6 +288,7 @@ class PortfolioResult:
     assets: pd.DataFrame
     notes: list[str] = field(default_factory=list)
     currency: str = ""
+    extra: dict = field(default_factory=dict)
 
 
 def _normalise(assets: dict[str, float]) -> tuple[list[str], np.ndarray]:
@@ -397,6 +410,104 @@ def run_assumed(months: int, low: float, high: float, initial: float = 10000.0,
              "with no market ups and downs, fees or taxes. Tickers are not used."]
     return PortfolioResult("assumed", f"next {months} months", months, summary, timeline,
                            assets, notes, currency)
+
+
+def run_rolling(assets: dict[str, float], months: int, initial: float = 10000.0,
+                monthly: float = 0.0, rebalance: str = "annual", biweekly: float = 0.0,
+                base_currency: str | None = None, market_suffix: str = "") -> PortfolioResult:
+    """Replay every possible `months`-long window of history (one per start month).
+
+    Returns best / worst / median / average / latest windows, the share of windows that lost
+    money, and per-window results in `timeline` (indexed by the window's first month).
+    """
+    tickers, w = _normalise(assets)
+    tickers = [resolve_symbol(t, market_suffix) for t in tickers]
+    if months < 1:
+        raise DataError("Duration must be at least 1 month.")
+    if initial <= 0:
+        raise DataError("Initial investment must be above 0.")
+    if monthly < 0 or biweekly < 0:
+        raise DataError("Contributions cannot be negative.")
+    if rebalance not in ("monthly", "annual", "none"):
+        raise DataError("Rebalance must be monthly, annual or none.")
+    monthly = monthly + biweekly * 26 / 12
+
+    series, notes, currency = _load_all(
+        tickers, pd.Timestamp("1900-01-01"), False, base_currency, extend=True)
+    rets = _monthly_returns(pd.DataFrame(series)).dropna()
+    if len(rets) < months:
+        raise DataError(
+            f"Only {len(rets)} months of shared history are available for these tickers, "
+            f"which is shorter than the {months}-month duration. Shorten the duration or "
+            f"drop the newest ticker.")
+    gaps = np.diff(rets.index.to_period("M").astype(int))
+    if (gaps != 1).any():  # keep the longest unbroken run of months
+        cut = int(np.flatnonzero(gaps != 1)[-1]) + 1
+        rets = rets.iloc[cut:]
+        if len(rets) < months:
+            raise DataError("Not enough continuous price history for this duration.")
+
+    arr = rets.to_numpy()
+    R = np.lib.stride_tricks.sliding_window_view(arr, months, axis=0).transpose(0, 2, 1)
+    N = R.shape[0]
+    vals = evaluate(R, w, initial, monthly, rebalance)
+    final = vals[:, -1]
+    invested = initial + monthly * (months - 1)
+    _, ddfull = _drawdowns(vals, initial, monthly)
+    starts = rets.index[:N].to_period("M").to_timestamp()
+    ends = rets.index[months - 1:]
+    ann = np.array([_annualised(float(v), initial, monthly, months) * 100 for v in final])
+    windows = pd.DataFrame({
+        "Window": [f"{a:%b %Y} – {b:%b %Y}" for a, b in zip(starts, ends)],
+        "Final value": final,
+        "Gain %": (final / invested - 1) * 100,
+        "Ann. return %": ann,
+        "Max drawdown %": ddfull.min(axis=1) * 100,
+    }, index=starts)
+
+    order = np.argsort(final)
+    pick = {"Worst": int(order[0]), "Median": int(order[N // 2]), "Best": int(order[-1]),
+            "Latest": N - 1}
+    rows = []
+    for name, i in pick.items():
+        r = windows.iloc[i]
+        rows.append({"Case": name, **r.to_dict()})
+    mean_final = float(final.mean())
+    rows.insert(2, {
+        "Case": "Average", "Window": "all windows", "Final value": mean_final,
+        "Gain %": (mean_final / invested - 1) * 100,
+        "Ann. return %": float(np.nanmean(ann)),
+        "Max drawdown %": float(windows["Max drawdown %"].mean())})
+    table = pd.DataFrame(rows)
+
+    summary = {
+        "invested": invested, "windows": N,
+        "p10": float(np.percentile(final, 10)), "median": float(np.median(final)),
+        "p90": float(np.percentile(final, 90)), "mean": mean_final,
+        "worst": float(final[pick["Worst"]]), "best": float(final[pick["Best"]]),
+        "latest": float(final[pick["Latest"]]),
+        "worst_window": windows["Window"].iloc[pick["Worst"]],
+        "best_window": windows["Window"].iloc[pick["Best"]],
+        "median_window": windows["Window"].iloc[pick["Median"]],
+        "latest_window": windows["Window"].iloc[pick["Latest"]],
+        "gain_pct": (float(np.median(final)) / invested - 1) * 100,
+        "ann_pct": float(np.nanmedian(ann)),
+        "max_dd_pct": float(windows["Max drawdown %"].median()),
+        "max_dd_period": None,
+        "prob_loss": float((final < invested).mean()),
+    }
+    paths = pd.DataFrame(
+        {k: vals[pick[k]] for k in ("Worst", "Median", "Best")}
+        | {"Invested": initial + monthly * np.arange(months)},
+        index=np.arange(1, months + 1))
+    notes.append(
+        f"{N} overlapping {months}-month windows from {windows['Window'].iloc[0].split(' – ')[0]} "
+        f"to {windows['Window'].iloc[-1].split(' – ')[1]}. Neighbouring windows share most "
+        f"of their months, so treat them as a range of historical experience, not "
+        f"independent draws.")
+    return PortfolioResult(
+        "rolling", f"{N} historical windows", months, summary, windows, table, notes,
+        currency, {"paths": paths})
 
 
 def _backtest(tickers, w, start, months, initial, monthly, rebalance, base):

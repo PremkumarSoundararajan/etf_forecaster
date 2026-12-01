@@ -47,6 +47,11 @@ low, mid and high cases; tickers are not used).
 Turn on **Compare portfolios** to test 2 or 3 portfolios side by side (same duration,
 money and dates), with a summary table, an overlaid chart and a shareable URL.
 
+**Historical windows** mode needs no start date: it replays every possible period of your
+chosen length across all available history and reports the worst, median, average and best
+windows (with their dates), the share of windows that lost money, and charts by start date,
+best/worst paths and a distribution.
+
 ## Command line
 
 ```
