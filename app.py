@@ -1016,8 +1016,13 @@ def render_rolling():
         chart = alt.layer(line, zero).properties(height=330)
     st.altair_chart(chart, width="stretch")
     st.caption(
-        "Each point is one possible start month. Where the area dips below the red line, "
-        "that start date lost money by the end of the period."
+        {
+            "By start date": "Each point is one possible start month. Where the area dips below "
+            "the red line, that start date lost money by the end of the period.",
+            "Best / worst paths": "Value of the best, median and worst windows month by month, "
+            "against the money you put in.",
+            "Distribution": "How many windows ended with each total gain.",
+        }[view]
     )
 
 
@@ -1029,7 +1034,7 @@ if res.mode == "rolling":
         render_rolling()
     with tab_w:
         st.dataframe(
-            res.assets,
+            res.assets.assign(**{"Final value": res.assets["Final value"].round(0)}),
             hide_index=True,
             width="stretch",
             column_config={
