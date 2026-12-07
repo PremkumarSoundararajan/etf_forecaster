@@ -52,14 +52,23 @@ chosen length across all available history and reports the worst, median, averag
 windows (with their dates), the share of windows that lost money, and charts by start date,
 best/worst paths and a distribution.
 
+**Invest extra when the portfolio dips** (optional, Backtest and Forecast from history):
+when your portfolio falls a chosen % below its previous peak (measured on growth, so your
+own deposits don't mask a dip), it adds a fixed amount or a % of the portfolio's value that
+month. By default it tops up once per dip and re-arms at a new peak; "Repeat while down"
+tops up every month it stays that far down. Results show the top-ups and a comparison with
+the same returns without the rule.
+
 ## Command line
 
 ```
 python forecaster.py VOO:60 QQQ:30 BND:10 --duration "10y" --start 2000-01
 python forecaster.py VOO:60 BND:40 --duration "5 years 6 months" --monthly 500
+python forecaster.py VOO:60 BND:40 --duration 10y --start 2000-01 --monthly 500 --dip-drop 10 --dip-amount 1000
 ```
 
-Options: `--amount`, `--monthly`, `--biweekly`, `--rebalance monthly|annual|none`, `--history-years`, `--sims`, `--seed`.
+Options: `--amount`, `--monthly`, `--biweekly`, `--rebalance monthly|annual|none`, `--history-years`, `--sims`, `--seed`,
+`--dip-drop` (% below peak), `--dip-amount`, `--dip-pct` (amount is % of portfolio), `--dip-repeat`.
 Omit `--start` to forecast from today.
 
 ## Other countries and currencies

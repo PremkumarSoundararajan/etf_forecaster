@@ -183,6 +183,7 @@ DURATIONS = {"1y": "1 year", "5y": "5 years", "10y": "10 years", "20y": "20 year
 BLUE, AMBER, CORAL = "#3B82F6", "#F59E0B", "#EF4444"  # colour-blind-safe palette
 HISTORY, ASSUMED = "Sample history", "My own return"
 ROLLING = "Historical windows"
+DIP_FIXED, DIP_PCT = "Fixed amount", "% of portfolio"
 
 
 def pf_df(weights: dict) -> pd.DataFrame:
@@ -240,6 +241,11 @@ def init_state():
         sims=5000,
         fc_method=HISTORY,
         ret_range=(6.0, 10.0),
+        dip_on=False,
+        dip_drop=10.0,
+        dip_amt=200.0,
+        dip_unit=DIP_FIXED,
+        dip_repeat=False,
     )
     q = st.query_params
     if "tickers" not in q:
@@ -277,6 +283,15 @@ def init_state():
             lo, _, hi = q["ret"].partition("-to-")
             ss["ret_range"] = (float(lo), float(hi))
             ss["fc_method"] = ASSUMED
+        if "dip" in q:
+            drop, amt, unit, rep = q["dip"].split(":")
+            ss.update(
+                dip_on=True,
+                dip_drop=float(drop),
+                dip_amt=float(amt),
+                dip_unit=DIP_PCT if unit == "pct" else DIP_FIXED,
+                dip_repeat=rep == "repeat",
+            )
         ss["run_clicked"] = True
     except (ValueError, KeyError):
         pass
@@ -326,10 +341,6 @@ def load_example():
     st.session_state["pf_ver"] += 1
 
 
-def reopen():
-    st.session_state["force_open"] = True
-
-
 def contribs():
     amt = float(st.session_state["contrib"])
     return (amt, 0.0) if st.session_state["freq"] == "Monthly" else (0.0, amt)
@@ -339,7 +350,7 @@ init_state()
 # Re-assigning keeps widget values alive while their widgets are hidden (e.g. mode switch).
 for _k in (
     "start_year", "start_month", "scenario", "history", "sims", "fc_method", "ret_range",
-    "compare", "n_pf",
+    "compare", "n_pf", "dip_on", "dip_drop", "dip_amt", "dip_unit", "dip_repeat",
 ):
     if _k in st.session_state:
         st.session_state[_k] = st.session_state[_k]
@@ -538,6 +549,32 @@ with st.expander(
             else:
                 st.slider("Years of history to sample", 3, 30, key="history")
                 st.select_slider("Simulations", [1000, 5000, 10000], key="sims")
+    if backtest or (not rolling and method != ASSUMED):
+        st.toggle(
+            "Invest extra when the portfolio dips",
+            key="dip_on",
+            help="Optional. Whenever your portfolio falls a set % below its previous peak, "
+            "add extra money that month, then see how much that would have changed the outcome.",
+        )
+        if st.session_state.get("dip_on"):
+            d1, d2, d3, d4 = st.columns([1, 1, 1, 1], vertical_alignment="bottom")
+            d1.number_input(
+                "Down from peak by (%)", 1.0, 90.0, step=1.0, key="dip_drop",
+                help="Measured on your portfolio's growth, so your own deposits don't hide a dip.",
+            )
+            d2.selectbox("Extra is a", [DIP_FIXED, DIP_PCT], key="dip_unit")
+            d3.number_input(
+                "Extra amount" if st.session_state.get("dip_unit") == DIP_FIXED
+                else "Extra (% of portfolio)",
+                0.0, step=100.0 if st.session_state.get("dip_unit") == DIP_FIXED else 1.0,
+                key="dip_amt",
+            )
+            d4.checkbox(
+                "Repeat while down",
+                key="dip_repeat",
+                help="Off: top up once per dip, then wait for a new peak. "
+                "On: top up every month the portfolio stays that far down.",
+            )
     st.button("Run", type="primary", on_click=on_run, width="stretch")
 
 ss = st.session_state
@@ -575,6 +612,7 @@ def compute(
     sims,
     base_currency,
     suffix,
+    dip=None,
 ):
     return f.run(
         dict(assets),
@@ -588,6 +626,7 @@ def compute(
         biweekly=biweekly,
         base_currency=base_currency,
         market_suffix=suffix,
+        dip=dip,
     )
 
 
@@ -596,7 +635,7 @@ def fail(message):
     st.rerun()
 
 
-def write_params(all_assets, start):
+def write_params(all_assets, start, dip=None):
     assets = all_assets[0]
     q = {
         "tickers": ",".join(f"{t}:{w:g}" for t, w in assets),
@@ -618,6 +657,11 @@ def write_params(all_assets, start):
         q.update(method="assumed", ret=f"{lo:g}-to-{hi:g}")
     elif not rolling:
         q.update(history=str(ss.get("history", 10)), sims=str(ss.get("sims", 5000)))
+    if dip:
+        q["dip"] = (
+            f"{ss['dip_drop']:g}:{ss['dip_amt']:g}:"
+            f"{'pct' if dip[2] else 'fixed'}:{'once' if dip[3] else 'repeat'}"
+        )
     st.query_params.clear()
     st.query_params.update(q)
 
@@ -643,6 +687,14 @@ if clicked:
                         else "Add at least one valid ticker before running."
                     )
         with st.spinner("Fetching data and calculating..."):
+            dip = None
+            if ss.get("dip_on") and not (assumed or rolling):
+                dip = f.dip_rule(
+                    ss["dip_drop"],
+                    ss["dip_amt"],
+                    ss["dip_unit"] == DIP_PCT,
+                    not ss["dip_repeat"],
+                )
             if assumed:
                 lo, hi = ss["ret_range"]
                 res = f.run_assumed(
@@ -685,6 +737,7 @@ if clicked:
                                 ss.get("sims", 5000),
                                 None if ss["currency"] == CURRENCIES[0] else ss["currency"],
                                 MARKETS[ss["market"]],
+                                dip,
                             )
                         )
                     except f.DataError as e:
@@ -696,7 +749,7 @@ if clicked:
             else None
         )
         ss.update(res=res, cmp=cmp_data, months=months, err=None)
-        write_params(all_assets, start)
+        write_params(all_assets, start, dip)
     except f.DataError as e:
         fail(str(e))
     except Exception as e:
@@ -750,6 +803,11 @@ if not expanded:
         money_txt = f"{money(float(ss['amount']))} start"
         if float(ss["contrib"]) > 0:
             money_txt += f" + {money(float(ss['contrib']))} {str(ss['freq']).lower()}"
+        if "dip_extra" in res.summary:
+            top_up = (
+                f"{ss['dip_amt']:g}%" if ss["dip_unit"] == DIP_PCT else money(ss["dip_amt"])
+            )
+            money_txt += f" + {top_up} when down {ss['dip_drop']:g}%"
         if mode == "Backtest":
             when = ss["scenario"] if SCENARIOS.get(ss["scenario"]) else (
                 f"from {int(ss['start_month']):02d}/{int(ss['start_year'])}"
@@ -768,7 +826,6 @@ if not expanded:
         f'<div class="summary-strip"><b>Your choices:</b> {_gist()}</div>',
         unsafe_allow_html=True,
     )
-    st.button("✏️ Edit inputs or date range", on_click=reopen, key="edit_btn")
 
 
 def make_value_chart():
@@ -1205,19 +1262,37 @@ with tab_overview:
                 kpi(cols[4], "Chance of loss", f"{s['prob_loss']:.1%}")
 
     net_gain = s["median"] - s["invested"]
-    added_cash = max(0.0, s["invested"] - float(ss["amount"]))
+    dip_extra = s.get("dip_extra", 0.0)
+    added_cash = max(0.0, s["invested"] - float(ss["amount"]) - dip_extra)
     breakdown_parts = [
         f"<b>{'Net gain' if is_bt else ('Mid-case net gain' if is_fixed else 'Median net gain')}:</b> {net_gain:+,.0f} {cur or ''}".strip(),
         f"<b>Starting cash:</b> {money(float(ss['amount']))}",
     ]
     if added_cash > 0:
         breakdown_parts.append(f"<b>Recurring additions:</b> {money(added_cash)}")
+    if "dip_extra" in s:
+        breakdown_parts.append(
+            f"<b>Dip top-ups:</b> {s['dip_events']:.0f}× = {money(dip_extra)}"
+        )
     if s.get("max_dd_period"):
         breakdown_parts.append(f"<b>Worst drop:</b> {s['max_dd_period']}")
     st.markdown(
         f'<div class="summary-strip">{" &nbsp;•&nbsp; ".join(breakdown_parts)}</div>',
         unsafe_allow_html=True,
     )
+
+    if "base_median" in s:
+        diff = s["median"] - s["base_median"]
+        extra_in = s["invested"] - s["base_invested"]
+        st.info(
+            f"**Dip rule vs. no rule:** without top-ups you would have put in "
+            f"{money(s['base_invested'])} and ended with {money(s['base_median'])} "
+            f"({s['base_ann_pct']:,.1f}%/yr). With them you put in {money(s['invested'])} "
+            f"(+{money(extra_in)}) and end with {money(s['median'])} "
+            f"({s['ann_pct']:,.1f}%/yr): {money(diff)} more, i.e. "
+            f"{(diff / extra_in if extra_in else 0):.2f}× the extra money put in.",
+            icon="💡",
+        )
 
     if is_fixed:
         st.caption(

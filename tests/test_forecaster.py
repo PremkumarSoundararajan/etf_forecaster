@@ -175,6 +175,43 @@ def test_rolling_windows_match_backtest_and_order(fake_data):
     assert " – " in worst["Window"]
 
 
+def test_dip_rule_deterministic_fixed_amount():
+    # +0%, -20%, +0%, +10%: 100 in, one top-up of 50 at the start of month 3 (after the drop)
+    R = np.array([0.0, -0.20, 0.0, 0.10]).reshape(1, 4, 1)
+    w = np.array([1.0])
+    rule = f.dip_rule(10, 50)
+    vals, c = f.evaluate(R, w, 100, 0, "none", rule, return_contrib=True)
+    assert c[0].tolist() == [100, 0, 50, 0]
+    assert vals[0].tolist() == pytest.approx([100, 80, 130, 143])
+    # no rule -> identical to the plain engine
+    assert f.evaluate(R, w, 100, 0, "none")[0].tolist() == pytest.approx([100, 80, 80, 88])
+
+
+def test_dip_rule_once_vs_repeat_and_percent():
+    R = np.array([0.0, -0.20, 0.0, 0.0, 0.0]).reshape(1, 5, 1)
+    w = np.array([1.0])
+    _, once = f.evaluate(R, w, 100, 0, "none", f.dip_rule(10, 10, once=True), return_contrib=True)
+    _, rep = f.evaluate(R, w, 100, 0, "none", f.dip_rule(10, 10, once=False), return_contrib=True)
+    assert once.sum() == 110 and rep.sum() == 130
+    _, pct = f.evaluate(R, w, 100, 0, "none", f.dip_rule(10, 10, is_pct=True), return_contrib=True)
+    assert pct[0, 2] == pytest.approx(8.0)  # 10% of the 80 portfolio
+
+
+def test_dip_rule_validation_and_run_summary(fake_data):
+    with pytest.raises(f.DataError):
+        f.dip_rule(0, 100)
+    with pytest.raises(f.DataError):
+        f.dip_rule(10, 0)
+    rule = f.dip_rule(5, 200, once=False)
+    bt = f.run({"AAA": 60, "BBB": 40}, 60, start=(2000, 1), initial=10000, monthly=100, dip=rule)
+    s = bt.summary
+    assert s["invested"] == pytest.approx(10000 + 100 * 59 + s["dip_extra"])
+    assert s["dip_extra"] >= 0 and "base_median" in s
+    assert bt.timeline["Invested"].iloc[-1] == pytest.approx(s["invested"])
+    fc = f.run({"AAA": 100}, 36, initial=10000, monthly=100, n_sims=300, seed=1, dip=rule)
+    assert fc.summary["invested"] >= 10000 + 100 * 35
+
+
 def test_rolling_extends_young_etf_with_proxy_and_checks_length(fake_data):
     res = f.run_rolling({"NEW": 100}, 12)
     assert res.timeline.index[0] < pd.Timestamp("2009-01-01")

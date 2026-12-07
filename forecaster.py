@@ -204,14 +204,21 @@ def _monthly_returns(prices: pd.DataFrame) -> pd.DataFrame:
 
 
 # ------------------------------------------------------------------ engine
-def _annualised(final: float, initial: float, monthly: float, n: int) -> float:
-    """Money-weighted annual return: monthly rate r solving the cash-flow equation."""
-    if final <= 0 or initial + monthly * (n - 1) <= 0:
+def _annualised(final: float, initial: float, monthly: float, n: int, flows=None) -> float:
+    """Money-weighted annual return: monthly rate r solving the cash-flow equation.
+
+    `flows` (length n, first item is the initial amount) overrides initial/monthly
+    when contributions are irregular.
+    """
+    if flows is None:
+        flows = np.full(n, float(monthly))
+        flows[0] = initial
+    if final <= 0 or flows.sum() <= 0:
         return float("nan")
-    ks = np.arange(1, n)
+    ks = np.arange(n)
 
     def fv(r):
-        return initial * (1 + r) ** n + monthly * np.sum((1 + r) ** (n - ks))
+        return float(np.sum(flows * (1 + r) ** (n - ks)))
 
     lo, hi = -0.99, 1.0
     for _ in range(80):
@@ -220,42 +227,87 @@ def _annualised(final: float, initial: float, monthly: float, n: int) -> float:
     return (1 + lo) ** 12 - 1
 
 
+def dip_rule(drop_pct: float, amount: float, is_pct: bool = False, once: bool = True):
+    """Validated dip-buying rule: invest extra when the portfolio is `drop_pct`% below its peak.
+
+    `amount` is a fixed sum, or a percentage of the portfolio's value when `is_pct`.
+    With `once`, it fires once per dip and re-arms after a new peak; otherwise every month
+    the portfolio stays that far down.
+    """
+    if not 0 < drop_pct < 100:
+        raise DataError("Dip trigger must be between 0% and 100%.")
+    if amount <= 0:
+        raise DataError("Extra investment on a dip must be above 0.")
+    return drop_pct / 100, float(amount), bool(is_pct), bool(once)
+
+
 def evaluate(R: np.ndarray, w: np.ndarray, initial: float, monthly: float,
-             rebalance: str = "annual") -> np.ndarray:
+             rebalance: str = "annual", dip=None, return_contrib: bool = False):
     """End-of-month portfolio values, shape (sims, months).
 
     R is (sims, months, assets) of monthly returns. The initial amount goes in at
     the start of month 1 and `monthly` at the start of each later month, split by
-    target weights. rebalance: 'monthly', 'annual' or 'none'.
+    target weights. rebalance: 'monthly', 'annual' or 'none'. `dip` (see dip_rule) adds
+    extra money at the start of a month when the portfolio, measured by a
+    contribution-neutral growth index, is that far below its peak. With
+    `return_contrib` also returns the (sims, months) money put in each month (or None).
     """
     S, n, A = R.shape
     hold = np.zeros((S, A))
     vals = np.empty((S, n))
+    contrib = None
+    if dip:
+        thr, amt, is_pct, once = dip
+        contrib = np.zeros((S, n))
+        idx = np.ones(S)
+        peak = np.ones(S)
+        fired = np.zeros(S, bool)
+        prev = np.zeros(S)
     for m in range(n):
-        hold += (initial if m == 0 else monthly) * w
+        base = initial if m == 0 else monthly
+        if dip:
+            extra = np.zeros(S)
+            if m > 0:
+                hit = idx / peak - 1 <= -thr + 1e-12
+                if once:
+                    hit &= ~fired
+                    fired |= hit
+                extra = np.where(hit, amt * prev / 100 if is_pct else amt, 0.0)
+                hold += extra[:, None] * w
+            contrib[:, m] = base + extra
+        hold += base * w
         hold *= 1 + R[:, m, :]
         total = hold.sum(axis=1, keepdims=True)
         if rebalance == "monthly" or (rebalance == "annual" and (m + 1) % 12 == 0):
             hold = total * w
         vals[:, m] = total[:, 0]
-    return vals
+        if dip:
+            idx = idx * total[:, 0] / (prev + contrib[:, m])
+            peak = np.maximum(peak, idx)
+            fired &= idx < peak
+            prev = total[:, 0]
+    return (vals, contrib) if return_contrib else vals
 
 
-def _drawdowns(vals: np.ndarray, initial: float, monthly: float):
+def _drawdowns(vals: np.ndarray, initial: float, monthly: float, contrib=None):
     """Growth index (with a leading 1) and drawdown path per row of `vals`."""
     S, n = vals.shape
-    contrib = np.full(n, float(monthly))
-    contrib[0] = initial
+    if contrib is None:
+        contrib = np.full(n, float(monthly))
+        contrib[0] = initial
     prev = np.concatenate([np.zeros((S, 1)), vals[:, :-1]], axis=1)
     idx = np.cumprod(vals / (prev + contrib), axis=1)  # time-weighted growth index
     full = np.concatenate([np.ones((S, 1)), idx], axis=1)
     return full, full / np.maximum.accumulate(full, axis=1) - 1
 
 
-def _stats(vals: np.ndarray, initial: float, monthly: float, dates=None) -> dict:
-    """`dates` (start + each month-end, length n+1) enables drawdown dates for a single path."""
+def _stats(vals: np.ndarray, initial: float, monthly: float, dates=None, contrib=None) -> dict:
+    """`dates` (start + each month-end, length n+1) enables drawdown dates for a single path.
+
+    `contrib` is the (sims, months) money put in when a dip rule varies it per path.
+    """
     S, n = vals.shape
-    full, ddfull = _drawdowns(vals, initial, monthly)
+    full, ddfull = _drawdowns(vals, initial, monthly, contrib)
     dd = ddfull.min(axis=1)
     dd_period = None
     if dates is not None and S == 1:
@@ -263,18 +315,32 @@ def _stats(vals: np.ndarray, initial: float, monthly: float, dates=None) -> dict
         peak = int(full[0, : trough + 1].argmax())
         dd_period = f"{dates[peak]:%b %Y} – {dates[trough]:%b %Y}" if trough > peak else None
     final = vals[:, -1]
-    invested = initial + monthly * (n - 1)
     med = float(np.median(final))
+    extra = {}
+    if contrib is None:
+        invested_each = initial + monthly * (n - 1)
+        invested = invested_each
+        flows = None
+    else:
+        invested_each = contrib.sum(axis=1)
+        invested = float(np.median(invested_each))
+        flows = contrib[int(np.abs(final - med).argmin())]
+        base_total = initial + monthly * (n - 1)
+        extra = {
+            "dip_extra": invested - base_total,
+            "dip_events": float(np.median((contrib > np.r_[initial, np.full(n - 1, monthly)] + 1e-9).sum(axis=1))),
+        }
     return {
         "invested": invested,
         "p10": float(np.percentile(final, 10)),
         "median": med,
         "p90": float(np.percentile(final, 90)),
         "gain_pct": (med / invested - 1) * 100,
-        "ann_pct": _annualised(med, initial, monthly, n) * 100,
+        "ann_pct": _annualised(med, initial, monthly, n, flows) * 100,
         "max_dd_pct": float(np.median(dd)) * 100,
         "max_dd_period": dd_period,
-        "prob_loss": float((final < invested).mean()),
+        "prob_loss": float((final < invested_each).mean()),
+        **extra,
     }
 
 
@@ -309,14 +375,18 @@ def _normalise(assets: dict[str, float]) -> tuple[list[str], np.ndarray]:
     return list(merged), np.array(list(merged.values())) / 100
 
 
-def _assets_table(R, tickers, w, initial, monthly, rebalance, summary, forecast, dates=None):
+def _assets_table(R, tickers, w, initial, monthly, rebalance, summary, forecast, dates=None,
+                  dip=None):
     rows = []
     entries = [(t, np.eye(len(tickers))[i], 100 * w[i]) for i, t in enumerate(tickers)]
     if len(tickers) > 1:
         entries.append(("PORTFOLIO", w, 100.0))
     for name, wt, pct in entries:
-        s = summary if name == "PORTFOLIO" else _stats(
-            evaluate(R, wt, initial, monthly, rebalance), initial, monthly, dates)
+        if name == "PORTFOLIO":
+            s = summary
+        else:
+            v, c = evaluate(R, wt, initial, monthly, rebalance, dip, return_contrib=True)
+            s = _stats(v, initial, monthly, dates, c)
         row = {"Ticker": name, "Weight %": pct, "Final value": s["median"],
                "Gain %": s["gain_pct"], "Ann. return %": s["ann_pct"],
                "Max drawdown %": s["max_dd_pct"]}
@@ -333,12 +403,14 @@ def run(assets: dict[str, float], months: int, start: tuple[int, int] | None = N
         initial: float = 10000.0, monthly: float = 0.0, rebalance: str = "annual",
         history_years: int = 10, n_sims: int = 5000, seed: int | None = None,
         today: pd.Timestamp | None = None, biweekly: float = 0.0,
-        base_currency: str | None = None, market_suffix: str = "") -> PortfolioResult:
+        base_currency: str | None = None, market_suffix: str = "",
+        dip: tuple | None = None) -> PortfolioResult:
     """Backtest if `start=(year, month)` is given, otherwise a Monte Carlo forecast.
 
     `biweekly` (26 payments/year) is folded into the monthly contribution as
     biweekly * 26 / 12, since the engine steps monthly. `market_suffix` (e.g. '.NS')
     is appended to bare tickers; `base_currency` converts all holdings to one currency.
+    `dip` (from `dip_rule`) adds extra money whenever the portfolio is that far below its peak.
     """
     tickers, w = _normalise(assets)
     tickers = [resolve_symbol(t, market_suffix) for t in tickers]
@@ -353,9 +425,10 @@ def run(assets: dict[str, float], months: int, start: tuple[int, int] | None = N
         raise DataError("Rebalance must be monthly, annual or none.")
     today = (today or pd.Timestamp.today()).normalize()
     if start:
-        return _backtest(tickers, w, start, months, initial, monthly, rebalance, base_currency)
+        return _backtest(tickers, w, start, months, initial, monthly, rebalance, base_currency,
+                         dip)
     return _forecast(tickers, w, months, initial, monthly, rebalance,
-                     history_years, n_sims, seed, today, base_currency)
+                     history_years, n_sims, seed, today, base_currency, dip)
 
 
 def run_assumed(months: int, low: float, high: float, initial: float = 10000.0,
@@ -510,7 +583,7 @@ def run_rolling(assets: dict[str, float], months: int, initial: float = 10000.0,
         currency, {"paths": paths})
 
 
-def _backtest(tickers, w, start, months, initial, monthly, rebalance, base):
+def _backtest(tickers, w, start, months, initial, monthly, rebalance, base, dip=None):
     first_label = pd.Timestamp(start[0], start[1], 1) + pd.offsets.MonthEnd(0)
     need = first_label - pd.offsets.MonthEnd(1)  # price at the start of the window
     labels = pd.date_range(first_label, periods=months, freq="ME")
@@ -527,21 +600,33 @@ def _backtest(tickers, w, start, months, initial, monthly, rebalance, base):
         raise DataError(f"Missing price data for {bad} in this window. Try a different start.")
 
     R = window.to_numpy()[None, :, :]
-    vals = evaluate(R, w, initial, monthly, rebalance)
+    vals, contrib = evaluate(R, w, initial, monthly, rebalance, dip, return_contrib=True)
     dates = [need] + list(labels)
-    summary = _stats(vals, initial, monthly, dates)
+    summary = _stats(vals, initial, monthly, dates, contrib)
+    _add_baseline(summary, R, w, initial, monthly, rebalance, dip)
+    invested = np.cumsum(contrib[0]) if dip else initial + monthly * np.arange(months)
     timeline = pd.DataFrame({
         "Portfolio": vals[0],
-        "Invested": initial + monthly * np.arange(months),
+        "Invested": invested,
     }, index=labels)
     return PortfolioResult(
         "backtest", f"{labels[0]:%b %Y} – {labels[-1]:%b %Y}", months, summary, timeline,
-        _assets_table(R, tickers, w, initial, monthly, rebalance, summary, False, dates), notes,
-        currency)
+        _assets_table(R, tickers, w, initial, monthly, rebalance, summary, False, dates, dip),
+        notes, currency)
+
+
+def _add_baseline(summary, R, w, initial, monthly, rebalance, dip):
+    """Record what the same returns give without the dip rule, for comparison."""
+    if not dip:
+        return
+    base = _stats(evaluate(R, w, initial, monthly, rebalance), initial, monthly)
+    summary["base_median"] = base["median"]
+    summary["base_invested"] = base["invested"]
+    summary["base_ann_pct"] = base["ann_pct"]
 
 
 def _forecast(tickers, w, months, initial, monthly, rebalance, history_years, n_sims, seed,
-              today, base):
+              today, base, dip=None):
     need = today - pd.DateOffset(years=history_years)
     series, notes, currency = _load_all(tickers, need, False, base)
     df = pd.DataFrame(series).loc[need:].ffill(limit=5).dropna()
@@ -560,19 +645,23 @@ def _forecast(tickers, w, months, initial, monthly, rebalance, history_years, n_
 
     rng = np.random.default_rng(seed)
     R = pool[rng.integers(0, len(pool), size=(n_sims, months))]
-    vals = evaluate(R, w, initial, monthly, rebalance)
-    summary = _stats(vals, initial, monthly)
+    vals, contrib = evaluate(R, w, initial, monthly, rebalance, dip, return_contrib=True)
+    summary = _stats(vals, initial, monthly, None, contrib)
+    _add_baseline(summary, R, w, initial, monthly, rebalance, dip)
 
     labels = pd.date_range(today + pd.offsets.MonthEnd(0), periods=months, freq="ME")
+    invested = (np.median(np.cumsum(contrib, axis=1), axis=0) if dip
+                else initial + monthly * np.arange(months))
     timeline = pd.DataFrame({
         "Pessimistic (P10)": np.percentile(vals, 10, axis=0),
         "Median": np.median(vals, axis=0),
         "Optimistic (P90)": np.percentile(vals, 90, axis=0),
-        "Invested": initial + monthly * np.arange(months),
+        "Invested": invested,
     }, index=labels)
     return PortfolioResult(
         "forecast", f"next {months} months", months, summary, timeline,
-        _assets_table(R, tickers, w, initial, monthly, rebalance, summary, True), notes, currency)
+        _assets_table(R, tickers, w, initial, monthly, rebalance, summary, True, None, dip),
+        notes, currency)
 
 
 # --------------------------------------------------------------------- CLI
@@ -599,15 +688,24 @@ def main(argv=None):
     p.add_argument("--seed", type=int)
     p.add_argument("--market", default="", help="suffix for bare tickers, e.g. .NS for India NSE")
     p.add_argument("--currency", help="convert all holdings to this currency, e.g. USD, INR")
+    p.add_argument("--dip-drop", type=float, help="buy extra when down this %% from the peak")
+    p.add_argument("--dip-amount", type=float, default=0.0, help="extra amount per trigger")
+    p.add_argument("--dip-pct", action="store_true",
+                   help="treat --dip-amount as %% of portfolio value instead of money")
+    p.add_argument("--dip-repeat", action="store_true",
+                   help="buy every month while down, not once per dip")
     a = p.parse_args(argv)
     try:
         start = None
         if a.start:
             y, m = a.start.split("-")
             start = (int(y), int(m))
+        dip = None
+        if a.dip_drop:
+            dip = dip_rule(a.dip_drop, a.dip_amount, a.dip_pct, not a.dip_repeat)
         res = run(dict(a.assets), parse_duration(a.duration), start, a.amount, a.monthly,
                   a.rebalance, a.history_years, a.sims, a.seed, biweekly=a.biweekly,
-                  base_currency=a.currency, market_suffix=a.market)
+                  base_currency=a.currency, market_suffix=a.market, dip=dip)
     except (DataError, ValueError) as e:
         raise SystemExit(f"Error: {e}")
     pd.set_option("display.float_format", lambda v: f"{v:,.1f}")
@@ -617,6 +715,9 @@ def main(argv=None):
     print(f"Invested {s['invested']:,.0f} -> median {s['median']:,.0f} "
           f"({s['gain_pct']:.1f}%, {s['ann_pct']:.1f}%/yr, max drawdown {s['max_dd_pct']:.1f}%"
           f"{' (' + s['max_dd_period'] + ')' if s['max_dd_period'] else ''})")
+    if "base_median" in s:
+        print(f"Dip rule: {s['dip_events']:.0f} top-ups adding {s['dip_extra']:,.0f}. Without it: "
+              f"invested {s['base_invested']:,.0f} -> median {s['base_median']:,.0f}")
     print(res.assets.to_string(index=False))
     for n in res.notes:
         print("Note:", n)
