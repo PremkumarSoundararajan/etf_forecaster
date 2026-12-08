@@ -1308,7 +1308,8 @@ with tab_overview:
         st.info(
             f"Dip buying put in {money(extra_in)} more and ended {money(diff)} higher, "
             f"so the extra money earned {money(diff - extra_in)} "
-            f"({(diff / extra_in if extra_in else 0):.2f}× what you put in). "
+            f"({((diff / extra_in - 1) * 100 if extra_in else 0):+,.0f}% return on the dip money "
+            f"vs {s['base_gain_pct']:+,.1f}% on your regular investing). "
             "The return % barely moves because the same dollars compound at a similar "
             "rate; the benefit shows up in dollars.",
             icon="💡",
