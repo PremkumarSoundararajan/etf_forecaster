@@ -197,6 +197,19 @@ def test_dip_rule_once_vs_repeat_and_percent():
     assert pct[0, 2] == pytest.approx(8.0)  # 10% of the 80 portfolio
 
 
+def test_dip_rule_biweekly_scales_repeat_topups(fake_data):
+    rule = f.dip_rule(5, 100, once=False)
+    kw = dict(start=(2000, 1), initial=10000, rebalance="annual")
+    mon = f.run({"AAA": 100}, 60, monthly=100, dip=rule, **kw)
+    bi = f.run({"AAA": 100}, 60, biweekly=100 * 12 / 26, dip=rule, **kw)
+    # same regular money; biweekly repeat top-ups run 26/12 times as often per month
+    assert bi.summary["invested"] - bi.summary["base_invested"] == pytest.approx(
+        (mon.summary["invested"] - mon.summary["base_invested"]) * 26 / 12, rel=0.05)
+    assert f.NO_DIP in bi.timeline.columns
+    once = f.run({"AAA": 100}, 60, biweekly=100 * 12 / 26, dip=f.dip_rule(5, 100, once=True), **kw)
+    assert once.summary["dip_extra"] <= bi.summary["dip_extra"]
+
+
 def test_dip_rule_validation_and_run_summary(fake_data):
     with pytest.raises(f.DataError):
         f.dip_rule(0, 100)

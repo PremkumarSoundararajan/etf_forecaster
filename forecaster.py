@@ -53,6 +53,9 @@ PROXIES: dict[str, list[str]] = {
 }
 
 
+NO_DIP = "Without dip buying"
+
+
 class DataError(ValueError):
     """User-facing problem with the requested portfolio, dates or data."""
 
@@ -231,14 +234,15 @@ def dip_rule(drop_pct: float, amount: float, is_pct: bool = False, once: bool = 
     """Validated dip-buying rule: invest extra when the portfolio is `drop_pct`% below its peak.
 
     `amount` is a fixed sum, or a percentage of the portfolio's value when `is_pct`.
-    With `once`, it fires once per dip and re-arms after a new peak; otherwise every month
-    the portfolio stays that far down.
+    With `once`, it fires once per dip and re-arms after a new peak; otherwise it repeats on
+    every deposit while the portfolio stays that far down (`run` scales this to 26/12 per
+    month when deposits are biweekly, since the engine steps monthly).
     """
     if not 0 < drop_pct < 100:
         raise DataError("Dip trigger must be between 0% and 100%.")
     if amount <= 0:
         raise DataError("Extra investment on a dip must be above 0.")
-    return drop_pct / 100, float(amount), bool(is_pct), bool(once)
+    return drop_pct / 100, float(amount), bool(is_pct), bool(once), 1.0
 
 
 def evaluate(R: np.ndarray, w: np.ndarray, initial: float, monthly: float,
@@ -257,7 +261,7 @@ def evaluate(R: np.ndarray, w: np.ndarray, initial: float, monthly: float,
     vals = np.empty((S, n))
     contrib = None
     if dip:
-        thr, amt, is_pct, once = dip
+        thr, amt, is_pct, once, times = dip
         contrib = np.zeros((S, n))
         idx = np.ones(S)
         peak = np.ones(S)
@@ -272,7 +276,7 @@ def evaluate(R: np.ndarray, w: np.ndarray, initial: float, monthly: float,
                 if once:
                     hit &= ~fired
                     fired |= hit
-                extra = np.where(hit, amt * prev / 100 if is_pct else amt, 0.0)
+                extra = np.where(hit, amt * times * prev / 100 if is_pct else amt * times, 0.0)
                 hold += extra[:, None] * w
             contrib[:, m] = base + extra
         hold += base * w
@@ -421,6 +425,8 @@ def run(assets: dict[str, float], months: int, start: tuple[int, int] | None = N
     if monthly < 0 or biweekly < 0:
         raise DataError("Contributions cannot be negative.")
     monthly = monthly + biweekly * 26 / 12
+    if dip and biweekly > 0 and not dip[3]:
+        dip = dip[:4] + (26 / 12,)
     if rebalance not in ("monthly", "annual", "none"):
         raise DataError("Rebalance must be monthly, annual or none.")
     today = (today or pd.Timestamp.today()).normalize()
@@ -603,12 +609,14 @@ def _backtest(tickers, w, start, months, initial, monthly, rebalance, base, dip=
     vals, contrib = evaluate(R, w, initial, monthly, rebalance, dip, return_contrib=True)
     dates = [need] + list(labels)
     summary = _stats(vals, initial, monthly, dates, contrib)
-    _add_baseline(summary, R, w, initial, monthly, rebalance, dip)
+    base_vals = _add_baseline(summary, R, w, initial, monthly, rebalance, dip)
     invested = np.cumsum(contrib[0]) if dip else initial + monthly * np.arange(months)
     timeline = pd.DataFrame({
         "Portfolio": vals[0],
         "Invested": invested,
     }, index=labels)
+    if base_vals is not None:
+        timeline[NO_DIP] = base_vals[0]
     return PortfolioResult(
         "backtest", f"{labels[0]:%b %Y} – {labels[-1]:%b %Y}", months, summary, timeline,
         _assets_table(R, tickers, w, initial, monthly, rebalance, summary, False, dates, dip),
@@ -616,13 +624,18 @@ def _backtest(tickers, w, start, months, initial, monthly, rebalance, base, dip=
 
 
 def _add_baseline(summary, R, w, initial, monthly, rebalance, dip):
-    """Record what the same returns give without the dip rule, for comparison."""
+    """Record what the same returns give without the dip rule; returns its values."""
     if not dip:
-        return
-    base = _stats(evaluate(R, w, initial, monthly, rebalance), initial, monthly)
+        return None
+    vals = evaluate(R, w, initial, monthly, rebalance)
+    base = _stats(vals, initial, monthly)
     summary["base_median"] = base["median"]
     summary["base_invested"] = base["invested"]
     summary["base_ann_pct"] = base["ann_pct"]
+    summary["base_gain_pct"] = base["gain_pct"]
+    summary["base_max_dd_pct"] = base["max_dd_pct"]
+    summary["dip_events"] *= dip[4]  # biweekly deposits top up more than once a month
+    return vals
 
 
 def _forecast(tickers, w, months, initial, monthly, rebalance, history_years, n_sims, seed,
@@ -647,7 +660,7 @@ def _forecast(tickers, w, months, initial, monthly, rebalance, history_years, n_
     R = pool[rng.integers(0, len(pool), size=(n_sims, months))]
     vals, contrib = evaluate(R, w, initial, monthly, rebalance, dip, return_contrib=True)
     summary = _stats(vals, initial, monthly, None, contrib)
-    _add_baseline(summary, R, w, initial, monthly, rebalance, dip)
+    base_vals = _add_baseline(summary, R, w, initial, monthly, rebalance, dip)
 
     labels = pd.date_range(today + pd.offsets.MonthEnd(0), periods=months, freq="ME")
     invested = (np.median(np.cumsum(contrib, axis=1), axis=0) if dip
@@ -658,6 +671,8 @@ def _forecast(tickers, w, months, initial, monthly, rebalance, history_years, n_
         "Optimistic (P90)": np.percentile(vals, 90, axis=0),
         "Invested": invested,
     }, index=labels)
+    if base_vals is not None:
+        timeline[NO_DIP] = np.median(base_vals, axis=0)
     return PortfolioResult(
         "forecast", f"next {months} months", months, summary, timeline,
         _assets_table(R, tickers, w, initial, monthly, rebalance, summary, True, None, dip),
@@ -692,8 +707,8 @@ def main(argv=None):
     p.add_argument("--dip-amount", type=float, default=0.0, help="extra amount per trigger")
     p.add_argument("--dip-pct", action="store_true",
                    help="treat --dip-amount as %% of portfolio value instead of money")
-    p.add_argument("--dip-repeat", action="store_true",
-                   help="buy every month while down, not once per dip")
+    p.add_argument("--dip-once", action="store_true",
+                   help="buy once per dip instead of on every deposit while down")
     a = p.parse_args(argv)
     try:
         start = None
@@ -702,7 +717,7 @@ def main(argv=None):
             start = (int(y), int(m))
         dip = None
         if a.dip_drop:
-            dip = dip_rule(a.dip_drop, a.dip_amount, a.dip_pct, not a.dip_repeat)
+            dip = dip_rule(a.dip_drop, a.dip_amount, a.dip_pct, a.dip_once)
         res = run(dict(a.assets), parse_duration(a.duration), start, a.amount, a.monthly,
                   a.rebalance, a.history_years, a.sims, a.seed, biweekly=a.biweekly,
                   base_currency=a.currency, market_suffix=a.market, dip=dip)

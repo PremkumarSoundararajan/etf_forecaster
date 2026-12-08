@@ -1,11 +1,1 @@
-2026-12-07 17:53:36.455 Uvicorn server started on :::8610
-Exception in callback _ProactorBasePipeTransport._call_connection_lost()
-handle: <Handle _ProactorBasePipeTransport._call_connection_lost()>
-Traceback (most recent call last):
-  File "C:\Users\T14s\AppData\Local\Python\pythoncore-3.15-64\Lib\asyncio\events.py", line 94, in _run
-    self._context.run(self._callback, *self._args)
-    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
-  File "C:\Users\T14s\AppData\Local\Python\pythoncore-3.15-64\Lib\asyncio\proactor_events.py", line 167, in _call_connection_lost
-    self._sock.shutdown(socket.SHUT_RDWR)
-    ~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^
-ConnectionResetError: [WinError 10054] An existing connection was forcibly closed by the remote host
+2026-12-07 18:02:02.126 Uvicorn server started on :::8611

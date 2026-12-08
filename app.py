@@ -245,7 +245,7 @@ def init_state():
         dip_drop=10.0,
         dip_amt=200.0,
         dip_unit=DIP_FIXED,
-        dip_repeat=False,
+        dip_repeat=True,
     )
     q = st.query_params
     if "tickers" not in q:
@@ -569,11 +569,13 @@ with st.expander(
                 0.0, step=100.0 if st.session_state.get("dip_unit") == DIP_FIXED else 1.0,
                 key="dip_amt",
             )
+            biweekly = st.session_state.get("freq") == "Biweekly"
             d4.checkbox(
-                "Repeat while down",
+                "Repeat every 2 weeks while down" if biweekly else "Repeat monthly while down",
                 key="dip_repeat",
-                help="Off: top up once per dip, then wait for a new peak. "
-                "On: top up every month the portfolio stays that far down.",
+                help="On: top up with every deposit (every 2 weeks if your regular "
+                "investment is biweekly) for as long as the portfolio stays that far "
+                "below its peak. Off: top up once per dip, then wait for a new peak.",
             )
     st.button("Run", type="primary", on_click=on_run, width="stretch")
 
@@ -831,10 +833,12 @@ if not expanded:
 def make_value_chart():
     t = res.timeline.reset_index(names="Date")
     main = "Portfolio" if is_bt else tl_cols[1]
-    available_series = [col for col in (main, "Invested") if col in t.columns]
+    available_series = [col for col in (main, f.NO_DIP, "Invested") if col in t.columns]
     long = t.melt("Date", available_series, var_name="Series", value_name="Value")
-    colors = [BLUE if col == main else AMBER for col in available_series]
-    dashes = [[1, 0] if col == main else [5, 4] for col in available_series]
+    series_color = {main: BLUE, f.NO_DIP: "#10B981", "Invested": AMBER}
+    series_dash = {main: [1, 0], f.NO_DIP: [2, 2], "Invested": [5, 4]}
+    colors = [series_color[col] for col in available_series]
+    dashes = [series_dash[col] for col in available_series]
 
     lines = (
         alt.Chart(long)
@@ -1284,13 +1288,27 @@ with tab_overview:
     if "base_median" in s:
         diff = s["median"] - s["base_median"]
         extra_in = s["invested"] - s["base_invested"]
+        with st.container(border=True, key="dipcmp"):
+            h = st.columns([1.1, 1, 1, 1, 1])
+            h[0].markdown("**Dip buying: with vs. without**")
+            h[1].metric("Invested", money(s["invested"]), f"{extra_in:+,.0f} vs without")
+            h[2].metric(
+                "Final value", money(s["median"]), f"{diff:+,.0f} vs {money(s['base_median'])}"
+            )
+            h[3].metric(
+                "Total return",
+                f"{s['gain_pct']:+,.1f}%",
+                f"{s['gain_pct'] - s['base_gain_pct']:+,.1f} pts vs {s['base_gain_pct']:+,.1f}%",
+            )
+            h[4].metric(
+                "Annualized",
+                f"{s['ann_pct']:,.1f}%",
+                f"{s['ann_pct'] - s['base_ann_pct']:+,.1f} pts vs {s['base_ann_pct']:,.1f}%",
+            )
         st.info(
-            f"**Dip rule vs. no rule:** without top-ups you would have put in "
-            f"{money(s['base_invested'])} and ended with {money(s['base_median'])} "
-            f"({s['base_ann_pct']:,.1f}%/yr). With them you put in {money(s['invested'])} "
-            f"(+{money(extra_in)}) and end with {money(s['median'])} "
-            f"({s['ann_pct']:,.1f}%/yr): {money(diff)} more, i.e. "
-            f"{(diff / extra_in if extra_in else 0):.2f}× the extra money put in.",
+            f"Each extra {money(1000)} put in on dips added about "
+            f"{money(1000 * diff / extra_in) if extra_in else money(0)} to the final value "
+            f"({(diff / extra_in if extra_in else 0):.2f}×).",
             icon="💡",
         )
 

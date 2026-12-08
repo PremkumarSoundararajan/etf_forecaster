@@ -55,9 +55,10 @@ best/worst paths and a distribution.
 **Invest extra when the portfolio dips** (optional, Backtest and Forecast from history):
 when your portfolio falls a chosen % below its previous peak (measured on growth, so your
 own deposits don't mask a dip), it adds a fixed amount or a % of the portfolio's value that
-month. By default it tops up once per dip and re-arms at a new peak; "Repeat while down"
-tops up every month it stays that far down. Results show the top-ups and a comparison with
-the same returns without the rule.
+tops up on every deposit while it stays that far down (every 2 weeks if your regular
+investment is biweekly); untick that to top up once per dip and re-arm at a new peak.
+Results show the top-ups and a with-vs-without comparison (invested, final value, total and
+annual return, plus a "Without dip buying" line on the chart).
 
 ## Command line
 
@@ -68,7 +69,7 @@ python forecaster.py VOO:60 BND:40 --duration 10y --start 2000-01 --monthly 500 
 ```
 
 Options: `--amount`, `--monthly`, `--biweekly`, `--rebalance monthly|annual|none`, `--history-years`, `--sims`, `--seed`,
-`--dip-drop` (% below peak), `--dip-amount`, `--dip-pct` (amount is % of portfolio), `--dip-repeat`.
+`--dip-drop` (% below peak), `--dip-amount`, `--dip-pct` (amount is % of portfolio), `--dip-once`.
 Omit `--start` to forecast from today.
 
 ## Other countries and currencies
