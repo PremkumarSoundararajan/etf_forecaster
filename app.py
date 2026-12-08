@@ -1298,17 +1298,19 @@ with tab_overview:
             h[3].metric(
                 "Total return",
                 f"{s['gain_pct']:+,.1f}%",
-                f"{s['gain_pct'] - s['base_gain_pct']:+,.1f} pts vs {s['base_gain_pct']:+,.1f}%",
+                f"{s['gain_pct'] - s['base_gain_pct']:+,.2f} pts vs {s['base_gain_pct']:+,.1f}%",
             )
             h[4].metric(
                 "Annualized",
                 f"{s['ann_pct']:,.1f}%",
-                f"{s['ann_pct'] - s['base_ann_pct']:+,.1f} pts vs {s['base_ann_pct']:,.1f}%",
+                f"{s['ann_pct'] - s['base_ann_pct']:+,.2f} pts vs {s['base_ann_pct']:,.1f}%",
             )
         st.info(
-            f"Each extra {money(1000)} put in on dips added about "
-            f"{money(1000 * diff / extra_in) if extra_in else money(0)} to the final value "
-            f"({(diff / extra_in if extra_in else 0):.2f}×).",
+            f"Dip buying put in {money(extra_in)} more and ended {money(diff)} higher, "
+            f"so the extra money earned {money(diff - extra_in)} "
+            f"({(diff / extra_in if extra_in else 0):.2f}× what you put in). "
+            "The return % barely moves because the same dollars compound at a similar "
+            "rate; the benefit shows up in dollars.",
             icon="💡",
         )
 
